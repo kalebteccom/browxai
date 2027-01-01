@@ -727,7 +727,7 @@ extension StatusModelCheck {
         check(config.timeoutIntervalForRequest == 15 && config.timeoutIntervalForResource == 30, "session: 15 and 30 second timeouts")
         check(config.waitsForConnectivity == false, "session: does not wait for a network")
         check(config.httpAdditionalHeaders?.isEmpty ?? true, "session: no extra headers")
-        check(config.tlsMinimumSupportedProtocolVersion == .TLSv12, "session: TLS 1.2 or later")
+        check(config.tlsMinimumSupportedProtocolVersion == .TLSv13, "session: TLS 1.3 or later")
 
         check(URLSessionUpdateTransport().send(UpdateHTTPRequest(url: "http://api.github.com/x", headers: [])) == .failure(.badURL), "session: an http URL is never sent")
         check(URLSessionUpdateTransport().send(UpdateHTTPRequest(url: "not a url", headers: [])) == .failure(.badURL), "session: a malformed URL is never sent")

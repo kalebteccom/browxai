@@ -252,6 +252,7 @@ export {
   type DevicectlRunner,
   type DevicectlDevice,
 } from "./adapters/ios/devicectl.js";
+export { isLoopback } from "./adapters/ios/device-settings.js";
 export {
   deviceAllowlistFrom,
   deviceAppsFrom,
@@ -317,7 +318,10 @@ export {
 export {
   MACOS_DESKTOP_HELPER_APP_REL,
   MACOS_DESKTOP_HELPER_BUNDLE_ID,
+  launchVerifiedMacosHelper,
   parseSignature,
+  verifyMacosHelperBundle,
+  type MacosCommandRunner,
   type SignatureFacts,
 } from "./adapters/desktop/macos-helper-bundle.js";
 export {

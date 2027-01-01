@@ -25,6 +25,9 @@ import {
   readCentralDirectory,
 } from "./player/artifact-open.js";
 import { crc32 } from "./zip-parse.js";
+import { Redactor } from "./redact.js";
+import { remaskAssetStore } from "./remask.js";
+import { SecretRegistry } from "../util/secrets.js";
 import { REPLAY_ARTIFACT_EXT, REPLAY_SCHEMA_VERSION, type ReplayManifest } from "./schema.js";
 
 let root: string;
@@ -72,6 +75,22 @@ describe("AssetStore — content addressing and dedup", () => {
   });
 });
 
+describe("AssetStore byte limit", () => {
+  it("keeps no bytes past the limit and counts what it left out", () => {
+    const store = new AssetStore(10);
+    const kept = store.add("123456");
+    const left = store.add("abcdefgh");
+    store.add("abcdefgh");
+    expect(store.get(kept)).toBeDefined();
+    expect(store.get(left)).toBeUndefined();
+    expect(store.storedBytes).toBe(6);
+    expect(store.overLimit).toBe(1);
+    const rebuilt = new AssetStore();
+    rebuilt.carryOverLimit(store);
+    expect(rebuilt.overLimit).toBe(1);
+  });
+});
+
 describe("writeArtifact / readArtifact", () => {
   it("round-trips the manifest, events, assets, screenshots and video", async () => {
     const store = new AssetStore();
@@ -113,6 +132,31 @@ describe("writeArtifact / readArtifact", () => {
       "webp-1",
     ]);
     expect(Buffer.from(art.video ?? []).toString("utf8")).toBe("webm-bytes");
+  });
+
+  it.each([
+    { name: "as recorded", remask: false },
+    { name: "after a re-mask", remask: true },
+  ])("counts assets the store could not keep, $name", async ({ remask }) => {
+    let store = new AssetStore(10);
+    store.add("123456");
+    store.add("abcdefgh");
+    if (remask) {
+      const secrets = new SecretRegistry();
+      secrets.register({ name: "DIGITS", value: "123456" });
+      const redactor = new Redactor({ secrets });
+      const rebuilt = remaskAssetStore(store, redactor).assets;
+      expect(rebuilt).not.toBe(store);
+      store = rebuilt;
+    }
+    const written = await writeArtifact({
+      workspaceRoot: root,
+      path: "replays/over-limit.browx",
+      manifest: manifest(),
+      events: jsonl({ t: 0, type: "a", v: 1, payload: {} }),
+      assets: store,
+    });
+    expect(written.dropped?.assets).toBe(1);
   });
 
   it("appends the .browx extension when the caller omits it", async () => {

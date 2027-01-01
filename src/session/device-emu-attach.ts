@@ -15,6 +15,7 @@ import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard } from "./binding-guard.js";
 import { contextBindingBudget } from "./context-binding-budget.js";
+import { installSharedBinding, type BindingOwner } from "./shared-binding.js";
 import {
   SUPPORTED_DEVICE_APIS,
   type DeviceApi,
@@ -65,13 +66,15 @@ export async function attachDeviceEmulation(
   context: BrowserContext,
   state: DeviceEmulationState,
   secrets?: SecretRegistry | null,
+  owner?: BindingOwner,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
 
   try {
     // Over budget a call answers "refused", or never settles; it never hands out a device.
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_device_check",
       bindingGuard.wrap(
@@ -128,6 +131,7 @@ export async function attachDeviceEmulation(
         },
         { denyResult: () => JSON.stringify({ decision: "refused", devices: [] }) },
       ),
+      () => JSON.stringify({ decision: "refused", devices: [] }),
     );
   } catch (err) {
     log.warn(

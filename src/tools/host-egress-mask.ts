@@ -14,7 +14,12 @@
 // when its text changed.
 
 import { addLogMask } from "../util/logging.js";
-import { redactKnownSecrets } from "../util/secret-patterns.js";
+import {
+  ASCII_JSON_ESCAPE_RE,
+  BUILTIN_SECRET_PREFIX_RE,
+  mayContainBuiltinSecretInJson,
+  redactKnownSecrets,
+} from "../util/secret-patterns.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import type { ToolResponse } from "./host.js";
@@ -32,18 +37,20 @@ export function activeSecretRegistries(
   return out;
 }
 
-/** Mask registered values in every text item of a tool result. Returns `res`
- *  itself when nothing changed. Other fields (`isError`) are kept. */
+/** Mask registered values and built-in high-confidence token patterns in every
+ *  text item of a tool result. Returns `res` itself when nothing changed.
+ *  Registered `<NAME>` aliases run first so they win over generic placeholders.
+ *  Other fields (`isError`) are kept. */
 export function maskToolResponse<T extends ToolResponse>(
   res: T,
   registries: readonly SecretRegistry[],
 ): T {
-  if (registries.length === 0) return res;
   let changed = false;
   const content = res.content.map((item) => {
     if (item.type !== "text") return item;
     let text = item.text;
     for (const r of registries) text = r.applyMaskInResultText(text);
+    text = redactKnownSecretsInResultText(text);
     if (text === item.text) return item;
     changed = true;
     return { ...item, text };
@@ -58,8 +65,11 @@ const MAX_JSON_TAIL_PROBES = 8;
 /** Fast pre-check for URL schemes in raw or JSON-escaped text. */
 const URL_SCHEME_RE = /:(?:\/\/|\\\/\\\/|\\u002f\\u002f)/i;
 
-/** Fast pre-check for prefixes of built-in token patterns in `secret-patterns.ts`. */
-const BUILTIN_PREFIX_RE = /(?:cf[ua]t_|sk-|github_pat_|gh[pousr]_|xox[abprs]-|AKIA)/;
+function isJsonDocumentShape(text: string): boolean {
+  return (
+    (text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))
+  );
+}
 
 function isValidJson(text: string): boolean {
   try {
@@ -161,16 +171,28 @@ function mapJsonStrings(json: string, fn: (s: string) => string): string {
  *  letting `sanitizeUrlsInText` consume a backslash escaping a closing quote
  *  right after a URL query or fragment. Returns `json` itself when unchanged. */
 function sanitizeUrlsInJson(json: string): string {
-  if (!hasUrlScheme(json)) return json;
+  if (!hasUrlScheme(json) && !ASCII_JSON_ESCAPE_RE.test(json)) return json;
   return mapJsonStrings(json, sanitizeUrlsInText);
 }
 
 /** Redact built-in high-confidence token patterns inside decoded JSON strings
- *  and keys so JSON escapes (`\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX`) cannot
- *  defeat word-boundary lookbehinds/lookaheads. */
+ *  and keys so JSON escapes (`\n`, `\r`, `\t`, `\b`, `\f`, `\u00XX`) cannot
+ *  defeat prefix checks or word-boundary lookbehinds/lookaheads. */
 function redactKnownSecretsInJson(json: string): string {
-  if (!BUILTIN_PREFIX_RE.test(json)) return json;
+  if (!mayContainBuiltinSecretInJson(json)) return json;
   return mapJsonStrings(json, redactKnownSecrets);
+}
+
+function redactKnownSecretsInResultText(text: string): string {
+  if (!text) return text;
+  if (isJsonDocumentShape(text)) return redactKnownSecretsInJson(text);
+  return redactKnownSecrets(text);
+}
+
+function sanitizeUrlsInResultText(text: string): string {
+  if (!text) return text;
+  if (isJsonDocumentShape(text)) return sanitizeUrlsInJson(text);
+  return sanitizeUrlsInText(text);
 }
 
 /** Mask URL credentials, registered secret values (including JSON-escaped
@@ -179,7 +201,14 @@ function redactKnownSecretsInJson(json: string): string {
  *  so registered `<NAME>` aliases win over generic placeholders. */
 export function maskLogText(text: string, registries: readonly SecretRegistry[]): string {
   if (!text) return text;
-  if (registries.length === 0 && !hasUrlScheme(text) && !BUILTIN_PREFIX_RE.test(text)) return text;
+  if (
+    registries.length === 0 &&
+    !hasUrlScheme(text) &&
+    !BUILTIN_SECRET_PREFIX_RE.test(text) &&
+    !ASCII_JSON_ESCAPE_RE.test(text)
+  ) {
+    return text;
+  }
   const split = splitJsonTail(text);
   if (!split) {
     let out = sanitizeUrlsInText(text);
@@ -222,16 +251,21 @@ function safeErrorText(err: unknown): string {
 }
 
 /** The result the MCP SDK builds for a handler that throws: the error message
- *  as one text item, with `isError: true`. Built here so the message goes
- *  through the same masking pass as any other result before it is sent.
- *  Fails closed if converting `err` or running a secret mask throws. */
+ *  as one text item, with `isError: true`. Built here so URL credentials,
+ *  registered secrets, and built-in token patterns are always redacted before
+ *  the error is sent (even when no session secret is registered). Fails closed
+ *  if converting `err` or running a secret mask throws. */
 export function maskedToolError(
   err: unknown,
   registries: readonly SecretRegistry[],
 ): ToolResponse & { isError: true } {
   const text = safeErrorText(err);
   try {
-    return maskToolResponse({ content: [{ type: "text", text }], isError: true }, registries);
+    const sanitized = sanitizeUrlsInResultText(text);
+    return maskToolResponse(
+      { content: [{ type: "text", text: sanitized }], isError: true },
+      registries,
+    );
   } catch {
     return { content: [{ type: "text", text: TOOL_ERROR_MASK_FAILED }], isError: true };
   }

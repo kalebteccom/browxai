@@ -72,7 +72,10 @@ export class NetworkTap {
       requestId: string;
       request: { method: string; url: string };
       type?: string;
+      redirectResponse?: { status: number };
     }) => {
+      // A redirect reuses the id, and its answer arrives only here.
+      if (e.redirectResponse) this.log.responded(e.requestId, e.redirectResponse.status);
       this.log.request(e.requestId, {
         method: e.request.method,
         url: e.request.url,
@@ -271,7 +274,14 @@ export class NetworkBuffer {
     this.enabled = true;
     this.cdp.on(
       "Network.requestWillBeSent",
-      (e: { requestId: string; request: { method: string; url: string }; type?: string }) => {
+      (e: {
+        requestId: string;
+        request: { method: string; url: string };
+        type?: string;
+        redirectResponse?: { status: number; mimeType?: string };
+      }) => {
+        // A redirect reuses the id, and its answer arrives only here.
+        if (e.redirectResponse) this.answered(e.requestId, e.redirectResponse);
         this.requests.delete(e.requestId);
         // Cut before it is held: the pending map and the ring keep this string.
         this.requests.set(e.requestId, {
@@ -289,24 +299,11 @@ export class NetworkBuffer {
     this.cdp.on(
       "Network.responseReceived",
       (e: { requestId: string; response: { status: number; mimeType?: string } }) => {
-        const r = this.requests.get(e.requestId);
-        if (!r) return;
-        const entry: NetworkEntry = {
-          method: r.method,
-          url: r.url,
-          ...(r.urlChars !== undefined ? { urlChars: r.urlChars } : {}),
-          status: e.response.status,
-          type: r.type,
-          ms: Date.now() - r.startedAt,
-          requestId: e.requestId,
-        };
-        if (e.response.mimeType) entry.mimeType = e.response.mimeType;
-        this.push(entry);
+        const entry = this.answered(e.requestId, e.response);
         // Index the just-pushed entry by requestId so a subsequent
         // `Network.loadingFinished` can stamp the encoded byte size on it
         // without a linear scan. Cleared on eviction (see `push`).
-        this.byReqId.set(e.requestId, entry);
-        this.requests.delete(e.requestId);
+        if (entry) this.byReqId.set(e.requestId, entry);
       },
     );
     this.cdp.on(
@@ -335,11 +332,36 @@ export class NetworkBuffer {
     });
   }
 
+  /** Move a pending request into the ring with the answer it got. */
+  private answered(
+    requestId: string,
+    response: { status: number; mimeType?: string },
+  ): NetworkEntry | undefined {
+    const r = this.requests.get(requestId);
+    if (!r) return undefined;
+    const entry: NetworkEntry = {
+      method: r.method,
+      url: r.url,
+      ...(r.urlChars !== undefined ? { urlChars: r.urlChars } : {}),
+      status: response.status,
+      type: r.type,
+      ms: Date.now() - r.startedAt,
+      requestId,
+    };
+    if (response.mimeType) entry.mimeType = response.mimeType;
+    this.push(entry);
+    this.requests.delete(requestId);
+    return entry;
+  }
+
   private push(entry: NetworkEntry): void {
     this.ring.push(entry);
     if (this.ring.length > this.cap) {
       const evicted = this.ring.shift();
-      if (evicted?.requestId) this.byReqId.delete(evicted.requestId);
+      // A redirect hop shares its id with the entry indexed after it.
+      if (evicted?.requestId && this.byReqId.get(evicted.requestId) === evicted) {
+        this.byReqId.delete(evicted.requestId);
+      }
     }
     // L7: the ring is bounded — one push evicts at most one entry, so the length
     // is `<= cap` after every push. This is the bounded-buffer property the

@@ -35,7 +35,8 @@ use browxai_desktop_protocol::{
     DesktopHello, DesktopHit, DesktopInputTarget, DesktopKeyChord, DesktopMatch,
     DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery, DesktopTree,
     DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_APP_HIGH_REACH,
-    DESKTOP_PROTOCOL_VERSION, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_UNSUPPORTED_METHOD,
+    DESKTOP_PROTOCOL_VERSION, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_NO_ACCESSIBILITY,
+    LINUX_APP_NO_X11, LINUX_APP_PORTAL_ERROR, LINUX_APP_UNSUPPORTED_METHOD,
     LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
@@ -127,7 +128,12 @@ impl LinuxBackend {
     }
 
     fn with_x11<T>(&self, f: impl FnOnce(&X11Client) -> HelperResult<T>) -> HelperResult<T> {
-        let mut guard = self.x11.lock().expect("x11 mutex poisoned");
+        let mut guard = self.x11.lock().map_err(|_| {
+            HelperError::refused(
+                LINUX_APP_NO_X11,
+                "X11 client mutex poisoned; restart the helper.",
+            )
+        })?;
         if guard.is_none() {
             *guard = Some(X11Client::connect()?);
         }
@@ -139,7 +145,12 @@ impl LinuxBackend {
     }
 
     fn with_atspi<T>(&self, f: impl FnOnce(&AtSpiClient) -> HelperResult<T>) -> HelperResult<T> {
-        let mut guard = self.atspi.lock().expect("atspi mutex poisoned");
+        let mut guard = self.atspi.lock().map_err(|_| {
+            HelperError::refused(
+                LINUX_APP_NO_ACCESSIBILITY,
+                "AT-SPI2 client mutex poisoned; restart the helper.",
+            )
+        })?;
         if guard.is_none() {
             *guard = Some(AtSpiClient::connect()?);
         }
@@ -154,7 +165,12 @@ impl LinuxBackend {
         &self,
         f: impl FnOnce(&mut WaylandPortalClient<ZbusPortalTransport>) -> HelperResult<T>,
     ) -> HelperResult<T> {
-        let mut guard = self.wayland.lock().expect("wayland mutex poisoned");
+        let mut guard = self.wayland.lock().map_err(|_| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                "Wayland portal client mutex poisoned; restart the helper.",
+            )
+        })?;
         if guard.is_none() {
             let transport = ZbusPortalTransport::connect()?;
             *guard = Some(WaylandPortalClient::new(transport));
@@ -555,5 +571,34 @@ mod tests {
         backend
             .enforce_not_protected_surface(self_pid, &safe_fg)
             .unwrap();
+    }
+
+    #[test]
+    fn poisoned_client_mutexes_return_helper_error_instead_of_panicking() {
+        let backend = LinuxBackend::with_mode(
+            LinuxSessionMode::Wayland {
+                has_xwayland: false,
+            },
+            1500,
+        );
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = backend.x11.lock().unwrap();
+            panic!("poison x11");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = backend.atspi.lock().unwrap();
+            panic!("poison atspi");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = backend.wayland.lock().unwrap();
+            panic!("poison wayland");
+        }));
+
+        let x11_err = backend.with_x11(|_| Ok(())).unwrap_err();
+        assert_eq!(x11_err.code, LINUX_APP_NO_X11);
+        let atspi_err = backend.with_atspi(|_| Ok(())).unwrap_err();
+        assert_eq!(atspi_err.code, LINUX_APP_NO_ACCESSIBILITY);
+        let wayland_err = backend.with_wayland(|_| Ok(())).unwrap_err();
+        assert_eq!(wayland_err.code, LINUX_APP_PORTAL_ERROR);
     }
 }

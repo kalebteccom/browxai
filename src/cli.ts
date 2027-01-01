@@ -28,7 +28,6 @@ import { ClientWatchedStdio } from "./transport/stdio-client-watch.js";
 import { log } from "./util/logging.js";
 import { redactUrlForLog } from "./util/url-sanitizer.js";
 import { resolveConfig } from "./util/config.js";
-import { isHeadlessEnv } from "./util/config-store.js";
 import { resolveWorkspace } from "./util/workspace.js";
 import { PACKAGE_VERSION } from "./util/version.js";
 import { CORE_TOOLS } from "./util/tool-profile.js";
@@ -122,7 +121,8 @@ Usage: browxai [subcommand]
                                 Recording permissions for Browxai Desktop Helper
                                 (operator-run only; never touches TCC or tccutil).
   browxai desktop helper <sub>  manage pinned native desktop helpers: \`install\`
-                                and \`status\` (Linux and Windows).
+                                and \`status\` (Linux and Windows; downloadable
+                                release pins are not yet published).
   browxai at-rest seal          encrypt the workspace's plaintext auth_save
                                 slots and profile snapshots with the key in
                                 BROWX_AT_REST_KEY_FILE. Run once after setting
@@ -173,8 +173,10 @@ Usage: browxai [subcommand]
                                 refuses with a hint either way).
   BROWX_TOOL_PROFILE=core       make tools/list report a short set of ${CORE_TOOLS.length} core tools,
                                 your plugin tools and tool_catalog, which names the
-                                rest (default: full; agy-compact compacts each tool
-                                under 1,100 B). Every tool stays callable by name.
+                                rest (default: full; agy-compact lists the same
+                                core set with each tool descriptor compacted under
+                                1,100 B for clients with tight per-tool byte caps).
+                                Every tool stays callable by name.
   BROWX_CHROMIUM_SANDBOX=on     Chromium's OS sandbox for the browsers browxai launches:
                                 auto (default) turns it on when the host supports it
                                 and falls back to --no-sandbox with a warning, on
@@ -274,7 +276,6 @@ async function main(): Promise<void> {
   const workspace = resolveWorkspace();
   const config = resolveConfig();
   const attachCdp = process.env.BROWX_ATTACH_CDP?.trim() || undefined;
-  const headless = isHeadlessEnv(process.env.BROWX_HEADLESS);
   // Engine selection: explicit `--engine <kind>` > `BROWX_ENGINE` env > default
   // chromium (left to server.ts when this resolves undefined — byte-identical to
   // never passing browserType). An unknown engine fails loudly here, before the
@@ -298,7 +299,6 @@ async function main(): Promise<void> {
     workspace: workspace.root,
     mode: attachCdp ? "byob" : "managed",
     attachCdp: attachCdp ? redactUrlForLog(attachCdp) : undefined,
-    headless,
     engine: browserType ?? "chromium",
     testAttributes: config.testAttributes,
   });
@@ -317,7 +317,7 @@ async function main(): Promise<void> {
   const notes = firstStartLine(process.env);
   if (notes) process.stderr.write(notes);
 
-  const server = await createServer({ attachCdp, headless, browserType });
+  const server = await createServer({ attachCdp, browserType });
 
   const exit = serveExit({ shutdown: server.shutdown, exit: (code) => process.exit(code) });
   onShutdownSignals((sig) => exit.signal(sig));

@@ -27,7 +27,7 @@
 import type { CDPSession, Page } from "playwright-core";
 import { PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
 import { clipWorkerData, WORKERS_PAGE_SCRIPT, WorkersPageChannel } from "./workers-page.js";
-import { WorkersSwChannel } from "./workers-sw.js";
+import { originKey, WorkersSwChannel } from "./workers-sw.js";
 import type {
   ServiceWorkerAccess,
   WorkerFilter,
@@ -64,6 +64,20 @@ function swRefusal(sw: ServiceWorkerAccess): string {
 export class WorkersRegistry {
   private page = new WorkersPageChannel();
   private sw = new WorkersSwChannel();
+  /** True for an attached session, whose browser also holds tabs it does not own. */
+  private tabOnly = false;
+
+  /** Keep this registry to its own tab: the wrapper goes on that tab only, and
+   *  `sw-*` covers only service workers on the origins of the tab's frames. */
+  scopeToTab(): void {
+    this.tabOnly = true;
+  }
+
+  private swOrigins(page: Page): ReadonlySet<string> | undefined {
+    if (!this.tabOnly) return undefined;
+    const origins = page.frames().map((f) => originKey(f.url()));
+    return new Set(origins.filter((o): o is string => o !== null));
+  }
 
   /** SW attachments keyed by CDP sessionId — surfaced for the SW listing path
    *  and for tests that seed attachments directly. */
@@ -80,7 +94,7 @@ export class WorkersRegistry {
    *  session creation (under capability `read`) so workers opened by the
    *  initial document are seen — same posture as `WsInteractiveRegistry`. */
   async installPageWrapper(page: Page): Promise<void> {
-    await this.page.installPageWrapper(page);
+    await this.page.installPageWrapper(page, this.tabOnly);
   }
 
   /** Enable the CDP ServiceWorker domain on the session's top-level CDP and
@@ -107,7 +121,7 @@ export class WorkersRegistry {
       out.push(...(await this.page.list(page)));
     }
     if ((filter === "all" || filter === "service") && sw.supported) {
-      out.push(...this.sw.list(page.context(), sw.originPolicy));
+      out.push(...this.sw.list(page.context(), sw.originPolicy, this.swOrigins(page)));
     }
     return out;
   }
@@ -123,7 +137,7 @@ export class WorkersRegistry {
     }
     if (args.workerId.startsWith("sw-")) {
       if (!sw.supported) return { ok: false, workerId: args.workerId, error: swRefusal(sw) };
-      return this.sw.sendMessage(page.context(), args, sw.originPolicy);
+      return this.sw.sendMessage(page.context(), args, sw.originPolicy, this.swOrigins(page));
     }
     return {
       ok: false,

@@ -86,6 +86,22 @@ export function sanitizeUrl(raw: string, opts?: SanitizeUrlOptions): string {
   return `${base}${path}${q}${frag}`;
 }
 
+/** Strip only `user:pass@` userinfo from a URL while preserving its path, query
+ *  string, and fragment (for HAR records that scrub credentials without
+ *  collapsing queries). Falls back to `sanitizeUrlsInText` when unparseable. */
+export function stripUrlUserinfo(raw: string): string {
+  if (!raw) return raw;
+  try {
+    const u = new URL(raw);
+    if (!u.username && !u.password) return raw;
+    u.username = "";
+    u.password = "";
+    return u.href;
+  } catch {
+    return sanitizeUrlsInText(raw);
+  }
+}
+
 /**
  * A URL as a log line prints it. A URL with a host, and a `file:`, `blob:` or
  * `data:` URL, goes through `sanitizeUrl`, so the log shows it the way tool
@@ -113,12 +129,18 @@ export function redactUrlForLog(raw: string, opts?: SanitizeUrlOptions): string 
   return `${at === -1 ? head : head.slice(at + 1)}${mark}`;
 }
 
-// http(s)/ws(s) URL occurrences inside free text (console messages, page-error
-// strings). A URL ends at whitespace, a quote, an angle bracket or a closing
-// bracket, other than those of an IPv6 host. The group is what follows a closing
-// bracket, up to the next URL: it may be the rest of this one (`?f[0]=1&k=v`).
-const URL_IN_TEXT =
-  /(?<![A-Za-z])(?:https?|wss?):\/\/(?:(?:[^\s"'<>`)\]}/?#@]*@)?\[[\da-f:.]+\](?:(?!(?<![A-Za-z])(?:https?|wss?):\/\/)[^\s"'<>`)\]}])*|[^\s"'<>`)\]}]+)([)\]}](?:(?!(?<![A-Za-z])(?:https?|wss?):\/\/)[^\s"'<>`])*)?/gi;
+const URL_SCHEME_SRC =
+  "(?<![A-Za-z])(?:https?|wss?|s?ftp|postgres(?:ql)?|mysql|rediss?|mongodb(?:\\+srv)?|amqps?):\\/\\/";
+
+// URL occurrences inside free text (console messages, page-error strings, logs).
+// A URL ends at whitespace, a quote, an angle bracket or a closing bracket,
+// other than those of an IPv6 host. The group is what follows a closing bracket,
+// up to the next URL: it may be the rest of this one (`?f[0]=1&k=v`) or
+// credentials whose password held a closing bracket (`user:p)ss@host`).
+const URL_IN_TEXT = new RegExp(
+  `${URL_SCHEME_SRC}(?:(?:[^\\s"'<>\`)\\]}/?#@]*@)?\\[[\\da-f:.]+\\](?:(?!${URL_SCHEME_SRC})[^\\s"'<>\`)\\]}])*|[^\\s"'<>\`)\\]}]+)([)\\]}](?:(?!${URL_SCHEME_SRC})[^\\s"'<>\`])*)?`,
+  "gi",
+);
 
 /** `text` cut at its first `?` or `#` that has something after it. */
 function cutQuery(text: string): string | undefined {
@@ -133,16 +155,21 @@ function closingPunctuation(text: string): string {
   return text.slice(at);
 }
 
+/** Index of the last `@` inside the authority portion (before the first `/`,
+ *  `?`, or `#`) of `body` (the substring after `://`), or `-1` when none. */
+function authorityAtIndex(body: string): number {
+  const authEnd = body.search(/[/?#]/);
+  if (authEnd === 0) return -1;
+  return authEnd === -1 ? body.lastIndexOf("@") : body.lastIndexOf("@", authEnd - 1);
+}
+
 /** Drop `userinfo@` from an unparseable URL's authority while keeping its scheme. */
 function stripUnparseableUserinfo(url: string): string {
   const schemeEnd = url.indexOf("://");
   if (schemeEnd === -1) return url;
-  const bodyStart = schemeEnd + 3;
-  const body = url.slice(bodyStart);
-  const authEnd = body.search(/[/?#]/);
-  const authority = authEnd === -1 ? body : body.slice(0, authEnd);
-  const at = authority.lastIndexOf("@");
-  return at === -1 ? url : url.slice(0, bodyStart) + body.slice(at + 1);
+  const body = url.slice(schemeEnd + 3);
+  const at = authorityAtIndex(body);
+  return at === -1 ? url : url.slice(0, schemeEnd + 3) + body.slice(at + 1);
 }
 
 /** Return `\` when `match` ends with an odd run of backslashes right before
@@ -165,6 +192,26 @@ function replaceUrlMatch(
   const full = jsonEscape ? match.slice(0, -1) : match;
   const tail = jsonEscape && rest.length > 0 ? rest.slice(0, -1) : rest;
   const url = full.slice(0, full.length - tail.length);
+  // If userinfo contained `)`/`]`/`}` (a password such as `p)ss`),
+  // the closing bracket split the match before `@`, placing `@` inside `tail`.
+  // Strip everything through the last authority `@` across `full` and re-sanitise
+  // the credential-free remainder so password characters can never leak.
+  const schemeEnd = full.indexOf("://");
+  if (schemeEnd !== -1 && tail.length > 0) {
+    const body = full.slice(schemeEnd + 3);
+    const at = authorityAtIndex(body);
+    if (at !== -1 && schemeEnd + 3 + at >= url.length) {
+      const afterAt = body.slice(at + 1);
+      const prefix = full.slice(0, schemeEnd + 3);
+      if (!afterAt || ")]}".includes(afterAt[0]!)) {
+        const cut = cutQuery(afterAt);
+        return (
+          prefix + (cut === undefined ? afterAt : cut + closingPunctuation(afterAt)) + jsonEscape
+        );
+      }
+      return sanitizeUrlsInText(prefix + afterAt) + jsonEscape;
+    }
+  }
   const rawSafe = sanitizeUrl(url);
   // `sanitizeUrl` returns text it cannot parse as it is.
   const safe = rawSafe === url ? stripUnparseableUserinfo(url) : rawSafe;

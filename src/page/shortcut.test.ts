@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, it, expect, vi } from "vitest";
 
 // Stub only the OS-clipboard side-effect; keep ClipboardBuffer real.
@@ -23,7 +24,7 @@ describe("classifyChord", () => {
   });
 });
 
-function fakePage(selection = "copied-text") {
+function fakePage(selection: string | null = "copied-text") {
   const presses: string[] = [];
   const page = {
     keyboard: { press: vi.fn(async (c: string) => void presses.push(c)) },
@@ -96,6 +97,25 @@ describe("runShortcut — observability", () => {
 });
 
 describe("runShortcut — per-session clipboard (capability on)", () => {
+  it("copy from a password field leaves the buffer and the OS clipboard alone", async () => {
+    vi.mocked(osClipboardWrite).mockClear();
+    const { page } = fakePage(null);
+    const buf = new ClipboardBuffer();
+    buf.set("earlier", "copy");
+    const r = await runShortcut(
+      page as never,
+      refs,
+      { keys: "Control+C" },
+      { clipboardEnabled: true, clipboard: buf },
+    );
+    expect(buf.get()).toMatchObject({ text: "earlier" });
+    expect(osClipboardWrite).not.toHaveBeenCalled();
+    expect(r.clipboard).toMatchObject({ op: "copy", capturedChars: 0, osSync: false });
+    const read = page.evaluate.mock.calls.map(([s]) => s).find((s) => s.includes("selectionStart"));
+    const field = { tagName: "INPUT", type: "password", value: "hunter2", selectionStart: 0 };
+    expect(runInNewContext(read!, { document: { activeElement: field } })).toBeNull();
+  });
+
   it("copy captures the selection into the per-session buffer + transactional OS write", async () => {
     vi.mocked(osClipboardWrite).mockClear();
     const { page } = fakePage("the selected text");

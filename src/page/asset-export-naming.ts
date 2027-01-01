@@ -6,6 +6,7 @@
 // `asset-export.ts` so the filename posture (mirrors `downloads.sanitiseFilename`)
 // can be reasoned about — and unit-tested — without spinning a NetworkBuffer.
 
+import { randomBytes } from "node:crypto";
 import { trimFilenameEdges } from "../util/filename-edges.js";
 import { basename } from "node:path";
 import type { Mask } from "../util/frame-cap.js";
@@ -128,7 +129,7 @@ export function resolveCollision(name: string, used: Set<string>): string {
   }
   // 1M collisions on the same stem is effectively impossible; if it happens,
   // disambiguate with the current timestamp + a random tail.
-  return `${stem}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+  return `${stem}-${Date.now()}-${randomBytes(4).toString("hex")}${ext}`;
 }
 
 /** ISO-8601 timestamp safe for use in a directory name (`:` replaced with `-`). */

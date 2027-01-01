@@ -3,10 +3,33 @@
 // headings on every route (Poppins 600). Body text uses the system font stack,
 // and heavier or monospace faces load on use with font-display: swap. The ?url
 // import resolves to the same hashed file the @fontsource CSS points at, so the
-// browser fetches it once.
+// browser fetches it once. Also scopes SoftwareApplication JSON-LD to home routes.
 import Default from "@astrojs/starlight/components/Head.astro";
 import poppins600 from "@fontsource/poppins/files/poppins-latin-600-normal.woff2?url";
+import { NPM_URL, REPO_URL, packageVersion } from "../lib/package-info";
+
+const pathname = Astro.url.pathname;
+const isHome = pathname === "/" || pathname === "/es/" || pathname === "/es";
+const version = isHome ? packageVersion() : null;
+const jsonLd = isHome
+  ? JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "browxai",
+      description:
+        "browxai is an MCP server that lets an AI agent drive a web page or a native app with the same tools.",
+      ...(version ? { softwareVersion: version } : {}),
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Node.js (>=22)",
+      url: "https://browxai.com",
+      license: "https://opensource.org/licenses/MIT",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      author: { "@type": "Organization", name: "Kalebtec", url: "https://kalebtec.com" },
+      sameAs: [REPO_URL, NPM_URL],
+    }).replace(/</g, "\\u003c")
+  : null;
 ---
 
 <Default {...Astro.props}><slot /></Default>
 <link rel="preload" as="font" type="font/woff2" href={poppins600} crossorigin="anonymous" />
+{jsonLd && <script is:inline type="application/ld+json" set:html={jsonLd}></script>}

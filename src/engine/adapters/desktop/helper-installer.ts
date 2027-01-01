@@ -41,7 +41,10 @@ import {
   type WindowsAuthenticodeDeps,
 } from "./helper-windows-authenticode.js";
 
-export type HelperFetcher = (url: string) => Promise<Response>;
+/** Maximum time to wait for a pinned desktop helper download. */
+export const HELPER_DOWNLOAD_TIMEOUT_MS = 120_000;
+
+export type HelperFetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface InstallHelperDeps {
   ctx?: HelperLayoutContext;
@@ -93,12 +96,18 @@ async function streamAndHash(
   const reader = response.body.getReader();
   const hash = createHash("sha256");
   const out = createWriteStream(destFile, { mode: 0o600 });
+  let writeError: Error | undefined;
+  const trackError = (err: Error): void => {
+    writeError ??= err;
+  };
+  out.on("error", trackError);
   let bytes = 0;
 
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (writeError) throw writeError;
       const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
       bytes += chunk.length;
       if (bytes > maxBytes) {
@@ -113,12 +122,23 @@ async function streamAndHash(
         out.write(chunk, (err) => (err ? reject(err) : resolve()));
       });
     }
+    if (writeError) throw writeError;
     await new Promise<void>((resolve, reject) => {
-      out.end(() => resolve());
-      out.on("error", reject);
+      const onError = (err: Error): void => {
+        out.off("finish", onFinish);
+        reject(err);
+      };
+      const onFinish = (): void => {
+        out.off("error", onError);
+        resolve();
+      };
+      out.once("error", onError);
+      out.once("finish", onFinish);
+      out.end();
     });
     return { sha256: hash.digest("hex"), bytes };
   } catch (err) {
+    await reader.cancel().catch(() => undefined);
     out.destroy();
     throw err;
   }
@@ -172,7 +192,9 @@ export async function installDesktopHelper(
 
   try {
     const fetcher = deps.fetcher ?? fetch;
-    const response = await fetcher(pin.url);
+    const response = await fetcher(pin.url, {
+      signal: AbortSignal.timeout(HELPER_DOWNLOAD_TIMEOUT_MS),
+    });
     if (response.url && !response.url.toLowerCase().startsWith("https://")) {
       await response.body?.cancel().catch(() => undefined);
       throw new DesktopError(
@@ -181,6 +203,7 @@ export async function installDesktopHelper(
       );
     }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new DesktopError(
         DESKTOP_EXTRA_CODES.helperDigestMismatch,
         `helper download returned HTTP ${response.status}.`,

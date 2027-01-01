@@ -27,7 +27,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
     private readonly InstalledAppPickerMode _mode;
     private readonly IReadOnlyList<string> _existingAllows;
     private readonly IReadOnlyList<string> _existingBans;
-    private readonly CancellationTokenSource _loadCts = new();
+    private CancellationTokenSource? _loadCts;
     private IReadOnlyList<InstalledWindowsAppCandidate> _allCandidates = [];
     private bool _loaded;
 
@@ -68,11 +68,43 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         EmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.pickerEmpty");
 
         Opened += OnDialogOpened;
-        Closed += (_, _) => { try { _loadCts.Cancel(); } catch { } _loadCts.Dispose(); };
+        Closed += (_, _) => CancelActiveLoad();
+    }
+
+    private void CancelActiveLoad()
+    {
+        var cts = Interlocked.Exchange(ref _loadCts, null);
+        if (cts is null)
+        {
+            return;
+        }
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed by the owning OnDialogOpened finally block.
+        }
     }
 
     private async void OnDialogOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
     {
+        CancelActiveLoad();
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+        var prior = Interlocked.Exchange(ref _loadCts, cts);
+        if (prior is not null)
+        {
+            try
+            {
+                prior.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already disposed by its owning OnDialogOpened finally block.
+            }
+        }
         try
         {
             StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.loading");
@@ -81,7 +113,11 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
             HighReachWarningBar.Visibility = Visibility.Collapsed;
             IsPrimaryButtonEnabled = false;
 
-            var result = await _bridge.EnumerateInstalledAppsAsync(_existingAllows, _existingBans, _loadCts.Token);
+            var result = await _bridge.EnumerateInstalledAppsAsync(_existingAllows, _existingBans, token);
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
             _allCandidates = result.Apps;
             _loaded = true;
             StatusText.Text = result.Truncated
@@ -95,10 +131,19 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         catch (OperationCanceledException) { }
         catch (Exception)
         {
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
             _allCandidates = [];
             AppsListView.Items.Clear();
             EmptyText.Visibility = Visibility.Collapsed;
             StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.load-error");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _loadCts, null, cts);
+            cts.Dispose();
         }
     }
 

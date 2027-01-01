@@ -74,7 +74,7 @@ steps:
     name: keystone-3
   - <<: *shard
     name: keystone-4
-  # Layout check of the built docs site (centering, overflow, 44 px tap targets, flat surfaces, transitions) in Chromium. Builds the site itself (about 20 s), serves website/dist on loopback and exits 1 on any hit outside scripts/check-layout-allow.json. It queues behind the shards when the agent is full.
+  # Layout check of the built docs site (centering, overflow, 44 px tap targets, flat surfaces, transitions) in Chromium. The only docs build of the gate (images, links validator, check-h1, images:check): it runs for every change under website/ or docs/ and for infra files, which is all the build reads. Builds the site, serves website/dist on loopback and exits 1 on any hit outside scripts/check-layout-allow.json. It queues behind the shards when the agent is full.
   - <<: *step
     name: website-layout
     # Reuse the prebuilt keystone CI image on the same browser-runner host: Node 26, corepack, pnpm, and Chromium OS libraries are already baked in, avoiding repeated corepack install and install-deps apt fetches.
@@ -83,6 +83,8 @@ steps:
     commands:
       - rc=0; node scripts/ci-affected.mjs needs website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - corepack enable
+      # HISTORY: the clone step fetches commits without their trees (--filter=tree:0), and the docs build runs `git log` per page for its dates. Without the trees git downloads them one commit at a time, about 200 s per build. One fetch of all trees takes about 1 s. If it fails the build still works, only slower.
+      - git fetch --no-tags --no-auto-maintenance --refetch --filter=blob:none origin $CI_COMMIT_SHA || echo "website-layout could not prefetch trees, the docs build will be slow"
       - bash scripts/gate-slot.sh pnpm docs:build
       - node scripts/design-audit/serve.mjs website/dist 4411 > /tmp/website-layout-server.log 2>&1 &
       - for i in $(seq 1 30); do curl --silent --fail --output /dev/null http://127.0.0.1:4411/ && break; sleep 1; done

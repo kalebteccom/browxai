@@ -49,6 +49,14 @@ afterEach(() => {
 
 // --- resolveExtensionPath --------------------------------------------------
 
+describe("resolveExtensionPath and the --load-extension separator", () => {
+  it("refuses a directory whose path holds a comma", () => {
+    expect(() =>
+      resolveExtensionPath(tmpdir(), "extensions/a,b", "extensions_install", {}),
+    ).toThrow(/contains a comma/);
+  });
+});
+
 describe("resolveExtensionPath", () => {
   const noEnv = {};
 

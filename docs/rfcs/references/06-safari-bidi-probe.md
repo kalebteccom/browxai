@@ -148,7 +148,7 @@ This is consistent with [`05-safari-xpc.md`](05-safari-xpc.md): BiDi is a **sanc
 **Both are empirically FALSE on the shipping Safari 26.5 release `[LOCAL]`.** BiDi ships in stock Safari 26.5 today, gated behind the `safari:experimentalWebSocketUrl` vendor capability, with the live module coverage tabulated in §3.
 
 **Correction required:**
-1. Replace "Safari has not shipped BiDi" with "Safari 26.5 ships BiDi behind the `safari:experimentalWebSocketUrl` experimental capability; coverage is partial (`script` + `browsingContext` nav/lifecycle + `log` events; no `input`/`network`/`emulation`/screenshot; `storage` broken); see [`references/06-safari-bidi-probe.md`](references/06-safari-bidi-probe.md)."
+1. Replace "Safari has not shipped BiDi" with "Safari 26.5 ships BiDi behind the `safari:experimentalWebSocketUrl` experimental capability; coverage is partial (`script` + `browsingContext` nav/lifecycle + `log` events; no `input`/`network`/`emulation`/screenshot; `storage` broken); see [`06-safari-bidi-probe.md`](06-safari-bidi-probe.md)."
 2. The "plan Safari as Classic-only through at least early 2027" posture should soften: the **Safari-BiDi engine row is real now**, not a 2027 watch item. The adapter design already anticipated this ("Safari-BiDi slots in as an engine row, not an architecture change", D5/P4), and this evidence promotes it from *forecast* to *available, partial*.
 3. The architectural conclusion is **unchanged**: a Safari adapter should be **hybrid** (Classic workhorse + BiDi for console/nav events + preload + multi-realm eval), and BiDi does **not** unlock BYOB.
 

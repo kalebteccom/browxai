@@ -20,6 +20,7 @@ import {
   MASK_MAX_LINES,
   harFinalizer,
   scrubFailureReason,
+  scrubHarDocument,
   scrubHarFile,
   scanSidecarNames,
   sessionHarFinalizer,
@@ -211,6 +212,100 @@ describe("scrubHarFile", () => {
       scrubbed: false,
       reason: "zip",
     });
+  });
+
+  it("drops expanded sensitive headers, strips URL userinfo, and redacts built-in secrets", () => {
+    const fakeGh = ["ghp", "FakeGitHubToken0123456789abcdef"].join("_");
+    const fakeStripe = ["sk", "live", "FakeStripeKey0123456789abcdefgh"].join("_");
+    const path = join(ws, "hardened.har");
+    const doc = {
+      log: {
+        version: "1.2",
+        entries: [
+          {
+            request: {
+              method: "GET",
+              url: `https://${["alice", "p)ss"].join(":")}@app.test/cb?tok=${fakeGh}`,
+              headers: [
+                { name: "X-API-Key", value: "raw-api-key" },
+                { name: "X-CSRF-Token", value: "csrf-val" },
+                { name: "X-Custom-Auth-Token", value: "custom-auth" },
+                { name: "X-Echo", value: `seen ${fakeStripe}` },
+              ],
+            },
+            response: {
+              status: 302,
+              redirectURL: `https://${["bob", "p)ss"].join(":")}@app.test:99999/next?k=secret`,
+              headers: [{ name: "CF-Access-JWT-Assertion", value: "jwt-val" }],
+              content: {
+                mimeType: "application/json",
+                encoding: "base64",
+                text: Buffer.from(`{"tok":"${fakeGh}"}`, "utf8").toString("base64"),
+              },
+            },
+          },
+        ],
+      },
+    };
+    writeFileSync(path, JSON.stringify(doc));
+    expect(scrubHarFile(ws, path, null, true)).toEqual({ scrubbed: true });
+    const text = readFileSync(path, "utf8");
+    for (const leaked of [
+      "raw-api-key",
+      "csrf-val",
+      "custom-auth",
+      "jwt-val",
+      "p)ss",
+      fakeGh,
+      fakeStripe,
+    ]) {
+      expect(text).not.toContain(leaked);
+    }
+    const entry = JSON.parse(text).log.entries[0];
+    expect(entry.request.url).toBe("https://app.test/cb?tok=[REDACTED:github-token]");
+    expect(entry.response.redirectURL).toBe("https://app.test:99999/next?…");
+    expect(entry.request.headers).toEqual([
+      { name: "X-API-Key", value: "" },
+      { name: "X-CSRF-Token", value: "" },
+      { name: "X-Custom-Auth-Token", value: "" },
+      { name: "X-Echo", value: "seen [REDACTED:stripe-key]" },
+    ]);
+    expect(entry.response.headers).toEqual([{ name: "CF-Access-JWT-Assertion", value: "" }]);
+    expect(Buffer.from(entry.response.content.text, "base64").toString("utf8")).toBe(
+      '{"tok":"[REDACTED:github-token]"}',
+    );
+  });
+
+  it("strips response content.text when keepBodies is false and keeps binary base64 untouched when true", () => {
+    const omitPath = join(ws, "omit-body.har");
+    writeFileSync(
+      omitPath,
+      JSON.stringify(
+        harWith({
+          content: {
+            mimeType: "application/json",
+            encoding: "base64",
+            text: Buffer.from('{"secret":"value"}', "utf8").toString("base64"),
+          },
+        }),
+      ),
+    );
+    scrubHarFile(ws, omitPath, null, false);
+    const omitContent = JSON.parse(readFileSync(omitPath, "utf8")).log.entries[0].response.content;
+    expect(omitContent).not.toHaveProperty("text");
+    expect(omitContent).not.toHaveProperty("encoding");
+
+    const binBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]).toString("base64");
+    const keepPath = join(ws, "bin-body.har");
+    writeFileSync(
+      keepPath,
+      JSON.stringify(
+        harWith({ content: { mimeType: "image/png", encoding: "base64", text: binBase64 } }),
+      ),
+    );
+    scrubHarFile(ws, keepPath, registry(), true);
+    const keepContent = JSON.parse(readFileSync(keepPath, "utf8")).log.entries[0].response.content;
+    expect(keepContent.text).toBe(binBase64);
   });
 });
 
@@ -727,5 +822,28 @@ describe.skipIf(process.platform === "win32")("a file whose mode cannot be chang
     sessionHarFinalizer(ws, null, false, state);
     expect(state.warnings).toEqual([expect.stringContaining('"left.har"')]);
     expect(state.notices).toEqual(state.warnings);
+  });
+});
+
+describe("scrubHarDocument text sidecars", () => {
+  const sidecarsFor = (mimeType: string): string[] =>
+    scrubHarDocument(harWith({ content: { mimeType, _file: "body" } }), (s) => s);
+
+  it.each([
+    "application/problem+json",
+    "application/ld+json; charset=utf-8",
+    "application/atom+xml",
+    "application/xhtml+xml",
+    "application/x-javascript",
+    "application/ecmascript",
+    "application/graphql",
+    "image/svg+xml",
+    "image/svg",
+  ])("masks a %s sidecar", (mimeType) => {
+    expect(sidecarsFor(mimeType)).toEqual(["body"]);
+  });
+
+  it.each(["image/png", "application/octet-stream", "font/woff2"])("leaves %s alone", (mime) => {
+    expect(sidecarsFor(mime)).toEqual([]);
   });
 });

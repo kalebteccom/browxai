@@ -17,6 +17,13 @@ import Foundation
 
 let mcpServerName = "browxai"
 
+/// Shown in place of the command for a `browxai` entry that has none, such as one with a `url`,
+/// so the entry reads as somebody else's and is never offered as a first connect.
+let mcpEntryWithoutCommand = "an entry with no command"
+
+/// Searched after the system directories when a client tool runs, if nobody else can write there.
+let mcpExtraToolDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
 /// The arguments after the wrapper in every entry this app writes, the same entry
 /// `browxai init` writes when it runs from the app (`bridgeEntry` in src/cli/init.ts).
 let mcpBridgeArguments = ["bridge"]
@@ -191,6 +198,8 @@ func mcpConfirmationText(
     let body =
         "Browxai will run:\n\n\(lines)\n\nThis changes \(client.configFileLabel). "
         + "Entries other than \"\(mcpServerName)\" are left alone."
+        // The Codex config is scanned, not parsed, so an entry in a form the scan misses can exist.
+        + (client == .codex && operation == .add ? " If Codex already has a \"\(mcpServerName)\" entry, it may be replaced." : "")
         + mcpBridgeSentence(clientTitle: client.title, operation: operation)
     return (verb, body)
 }
@@ -217,8 +226,14 @@ func mcpResultMessage(
     if let failed = failedStep {
         let code = timedOut ? "timed out" : "exit code \(exitCode.map(String.init) ?? "unknown")"
         if operation == .update && failed == 1 && stepCount == 2 {
+            if timedOut {
+                return "Removed the old \(client.title) entry, but adding the new one timed out. It may still have been added, so check its status here before you try again."
+            }
             return
                 "Removed the old \(client.title) entry, but adding it again failed (\(code)). Click Connect to retry."
+        }
+        if timedOut {
+            return "\(client.title) setup timed out. The change may still have been made, so check its status here before you try again."
         }
         return "\(client.title) setup failed (\(code)). Nothing else was changed."
     }
@@ -241,6 +256,16 @@ func claudeConfiguredCommand(fromJSON data: Data) -> String? {
     return command
 }
 
+/// The command of the `browxai` entry in a JSON config, or `mcpEntryWithoutCommand` when the entry
+/// has none. Nil only when there is no entry.
+func jsonConfiguredEntry(fromJSON data: Data) -> String? {
+    if let command = claudeConfiguredCommand(fromJSON: data) { return command }
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let servers = root["mcpServers"] as? [String: Any], servers[mcpServerName] != nil
+    else { return nil }
+    return mcpEntryWithoutCommand
+}
+
 /// `mcpServers.browxai.args` from a JSON config. Nil when the entry or the key is absent. A
 /// value that is not a list of strings comes back as one element holding a description, so it
 /// never reads as "no arguments".
@@ -256,6 +281,16 @@ func jsonConfiguredArgs(fromJSON data: Data) -> [String]? {
     return list.compactMap { $0 as? String }
 }
 
+/// True for the `[mcp_servers.browxai]` header line, with a bare or quoted key.
+private func isCodexServerHeader(_ line: String) -> Bool {
+    // Keep only the header itself: drop a trailing comment after the closing bracket.
+    let header = line.prefix { $0 != "]" }.appending("]")
+        .replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\t", with: "")
+    return header == "[mcp_servers.\(mcpServerName)]"
+        || header == "[mcp_servers.\"\(mcpServerName)\"]"
+        || header == "[mcp_servers.'\(mcpServerName)']"
+}
+
 /// The value of `key` in the `[mcp_servers.browxai]` table of a Codex config, as raw text. A
 /// read-only line scan, not a TOML parser: it handles the table header (bare or quoted key) and
 /// stops at the next table header.
@@ -265,13 +300,7 @@ private func codexTableValue(_ key: String, fromTOML text: String) -> String? {
     for rawLine in text.components(separatedBy: .newlines) {
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         if line.hasPrefix("[") {
-            // Keep only the header itself: drop a trailing comment after the closing bracket.
-            let header = line.prefix { $0 != "]" }.appending("]")
-                .replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\t", with: "")
-            inTable =
-                header == "[mcp_servers.\(mcpServerName)]"
-                || header == "[mcp_servers.\"\(mcpServerName)\"]"
-                || header == "[mcp_servers.'\(mcpServerName)']"
+            inTable = isCodexServerHeader(line)
             continue
         }
         guard inTable, line.hasPrefix(key) else { continue }
@@ -285,6 +314,17 @@ private func codexTableValue(_ key: String, fromTOML text: String) -> String? {
 /// `command` of the `[mcp_servers.browxai]` table in a Codex config: a basic or literal string.
 func codexConfiguredCommand(fromTOML text: String) -> String? {
     codexTableValue("command", fromTOML: text).flatMap(parseTomlString)
+}
+
+/// The command of the `[mcp_servers.browxai]` table, or `mcpEntryWithoutCommand` when the table has
+/// none that can be read. Nil only when there is no such table.
+func codexConfiguredEntry(fromTOML text: String) -> String? {
+    if let command = codexConfiguredCommand(fromTOML: text) { return command }
+    let hasTable = text.components(separatedBy: .newlines).contains {
+        let line = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.hasPrefix("[") && isCodexServerHeader(line)
+    }
+    return hasTable ? mcpEntryWithoutCommand : nil
 }
 
 /// `args` of the `[mcp_servers.browxai]` table in a Codex config. Nil when the key is absent.
@@ -405,12 +445,16 @@ func clientBinaryDirectories(home: String, nodeVersionDirs: [String]) -> [String
 /// Environment for a client tool child process. Nothing from this process leaks through.
 /// `binaryDirectory` comes first on PATH so a script with an `env node` shebang finds the node
 /// that sits next to it (the nvm layout).
-func mcpChildEnvironment(home: String, user: String, binaryDirectory: String) -> [String: String] {
-    [
+func mcpChildEnvironment(
+    home: String, user: String, binaryDirectory: String,
+    extraDirectories: [String] = mcpExtraToolDirectories
+) -> [String: String] {
+    let path = [binaryDirectory, "/usr/bin", "/bin", "/usr/sbin", "/sbin"] + extraDirectories
+    return [
         "HOME": home,
         "USER": user,
         "LOGNAME": user,
         "LANG": "en_US.UTF-8",
-        "PATH": "\(binaryDirectory):/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+        "PATH": path.joined(separator: ":"),
     ]
 }

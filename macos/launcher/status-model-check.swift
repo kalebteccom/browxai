@@ -1527,19 +1527,71 @@ enum StatusModelCheck {
         write(realMcpHome + "/Fake.app/Contents/Resources/bin/browxai", "#!/bin/sh\n", mode: 0o755)
         let fakeWrapper = resolveRealPath(realMcpHome + "/Fake.app/Contents/Resources/bin/browxai") ?? ""
         check(resolvedPackagedWrapper(appContents: appContents) == fakeWrapper, "wrapper: resolved inside the bundle")
+        // The stand-in app counts as installed, and each run confirms the plan it was just shown.
+        writePlist(at: realMcpHome + "/Fake.app/Contents/Info.plist", bundleID: "com.kalebtec.browxai")
+        let installed = [realMcpHome + "/Fake.app"]
+        func runMcp(client: McpClient, operation: McpOperation, appContents: URL, home: String, user: String) -> String {
+            switch planMcpOperation(client: client, operation: operation, appContents: appContents, home: home, installedBundles: installed) {
+            case .refused(let why): return why
+            case .ready(let run):
+                return performMcpOperation(client: client, operation: operation, confirmed: run, appContents: appContents, home: home, user: user, installedBundles: installed)
+            }
+        }
+        func runMcpJson(client: McpJsonClient, operation: McpOperation, appContents: URL, home: String, now: Date = Date()) -> String {
+            let launcher = mcpLauncher(appContents: appContents, home: home, installedBundles: installed)
+            return performMcpJsonOperation(client: client, operation: operation, confirmedWrapper: launcher.path, appContents: appContents, home: home, now: now, installedBundles: installed)
+        }
         check(resolvedPackagedWrapper(appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents")) == nil, "wrapper: missing bundle")
-        let msg = performMcpOperation(client: .claudeCode, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
+        let msg = runMcp(client: .claudeCode, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
         check(msg == "Connected to Claude Code. Restart Claude Code to load it.", "e2e: add success line, got \(msg)")
         let argv = (try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) ?? ""
         check(argv == "mcp add --scope user browxai -- \(fakeWrapper) bridge\n", "e2e: exact argv, got \(argv)")
         let childEnv = (try? String(contentsOfFile: realMcpHome + "/env.txt", encoding: .utf8)) ?? ""
         check(!childEnv.contains("SECRET_TOKEN") && childEnv.contains("HOME=" + realMcpHome), "e2e: minimal child environment")
-        let msg2 = performMcpOperation(client: .codex, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
+        let msg2 = runMcp(client: .codex, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
         check(msg2.contains("not found on this Mac"), "e2e: client without a tool says so")
-        let noWrapper = performMcpOperation(client: .claudeCode, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
+        let noWrapper = runMcp(client: .claudeCode, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
         check(noWrapper.contains("no packaged launcher"), "e2e: no launcher refuses add")
-        let removeMsg = performMcpOperation(client: .claudeCode, operation: .remove, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
+        let removeMsg = runMcp(client: .claudeCode, operation: .remove, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
         check(removeMsg == "Removed from Claude Code. Restart Claude Code to load it.", "e2e: remove works without a launcher")
+
+        // An app outside the Applications folders is never written into an entry.
+        check(mcpLauncher(appContents: appContents, home: realMcpHome, installedBundles: installed) == .ready(fakeWrapper), "launcher: installed app accepted")
+        check(mcpLauncher(appContents: appContents, home: realMcpHome) == .notInstalled, "launcher: app outside Applications refused")
+        check(mcpLauncher(appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome) == .notPackaged, "launcher: missing bundle")
+        chmod(realMcpHome + "/Fake.app", 0o777)
+        check(mcpLauncher(appContents: appContents, home: realMcpHome, installedBundles: installed) == .untrustedFolder, "launcher: world-writable app refused")
+        chmod(realMcpHome + "/Fake.app", 0o755)
+        let argvBefore = (try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) ?? ""
+        let outsideMsg = performMcpOperation(client: .claudeCode, operation: .add, confirmed: McpPlannedRun(tool: ClientTool(path: "/x", directory: "/"), steps: []), appContents: appContents, home: realMcpHome)
+        check(outsideMsg.contains("Applications folder"), "e2e: app outside Applications refused, got \(outsideMsg)")
+        // What runs is what the alert named, or nothing.
+        let otherTool = McpPlannedRun(
+            tool: ClientTool(path: "/opt/homebrew/bin/claude", directory: "/opt/homebrew/bin"),
+            steps: mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: fakeWrapper)!)
+        let changedMsg = performMcpOperation(client: .claudeCode, operation: .add, confirmed: otherTool, appContents: appContents, home: realMcpHome, installedBundles: installed)
+        check(changedMsg.contains("changed after you confirmed it"), "e2e: a different tool than confirmed refused, got \(changedMsg)")
+        check((try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) == argvBefore, "e2e: a refused run starts no tool")
+        write(realMcpHome + "/extra-ok/node", "x", mode: 0o755)
+        write(realMcpHome + "/extra-open/node", "x", mode: 0o755)
+        chmod(realMcpHome + "/extra-open", 0o777)
+        check(trustedExtraToolDirectories([realMcpHome + "/extra-ok", realMcpHome + "/extra-open", realMcpHome + "/extra-missing"]) == [realMcpHome + "/extra-ok"], "child PATH: untrusted and missing directories dropped")
+        check(mcpChildEnvironment(home: "/h", user: "u", binaryDirectory: "/b", extraDirectories: [])["PATH"] == "/b:/usr/bin:/bin:/usr/sbin:/sbin", "child PATH: no extra directories")
+        mkfifo(realMcpHome + "/pipe.json", 0o600)
+        check(readMcpConfigFile(path: realMcpHome + "/pipe.json", home: realMcpHome) == nil, "reader: named pipe refused without blocking")
+        check(
+            mcpResultMessage(client: .claudeCode, operation: .add, failedStep: 0, stepCount: 1, exitCode: nil, timedOut: true).contains("may still have been made"),
+            "mcp result: a timeout does not claim nothing changed")
+        check(
+            mcpResultMessage(client: .codex, operation: .update, failedStep: 1, stepCount: 2, exitCode: nil, timedOut: true).contains("may still have been added"),
+            "mcp result: a timed-out re-add does not claim it failed")
+        check(!configuredCommandIsGone(mcpEntryWithoutCommand) && !configuredCommandIsGone("npx") && !configuredCommandIsGone(nil), "stale client: only an absolute path can be gone")
+        check(configuredCommandIsGone(realMcpHome + "/gone/browxai") && !configuredCommandIsGone(fakeWrapper), "stale client: a missing file is gone, a present one is not")
+        // An entry with no command is somebody's entry, not a missing one.
+        check(jsonConfiguredEntry(fromJSON: Data(#"{"mcpServers":{"browxai":{"url":"https://x"}}}"#.utf8)) == mcpEntryWithoutCommand, "json entry: url entry reported")
+        check(jsonConfiguredEntry(fromJSON: Data(#"{"mcpServers":{"other":{"url":"https://x"}}}"#.utf8)) == nil, "json entry: none")
+        check(codexConfiguredEntry(fromTOML: "[mcp_servers.browxai]\nurl = \"https://x\"\n") == mcpEntryWithoutCommand, "codex entry: url entry reported")
+        check(codexConfiguredEntry(fromTOML: "[mcp_servers.other]\nurl = \"https://x\"\n") == nil, "codex entry: none")
 
         // Review follow-ups: CRLF, header comments, single-quoted key, wrapper must be a file, nvm layout.
         check(
@@ -1559,7 +1611,7 @@ enum StatusModelCheck {
         let nvmTool = findClientBinary(.codex, home: realMcpHome)
         check(nvmTool?.path.hasSuffix("/lib/node_modules/pkg/bin/codex.js") == true, "nvm: tool resolves into lib/node_modules")
         check(nvmTool?.directory == resolveRealPath(nvmBin), "nvm: PATH directory is the bin dir holding node")
-        let nvmMsg = performMcpOperation(client: .codex, operation: .remove, appContents: appContents, home: realMcpHome, user: NSUserName())
+        let nvmMsg = runMcp(client: .codex, operation: .remove, appContents: appContents, home: realMcpHome, user: NSUserName())
         check(nvmMsg == "Removed from Codex. Restart Codex to load it.", "nvm: run succeeds, got \(nvmMsg)")
         let nvmPath = (try? String(contentsOfFile: realMcpHome + "/nvm-path.txt", encoding: .utf8)) ?? ""
         check(nvmPath.hasPrefix((resolveRealPath(nvmBin) ?? "?") + ":/usr/bin"), "nvm: child PATH leads with the bin dir, got \(nvmPath)")
@@ -1647,6 +1699,12 @@ enum StatusModelCheck {
         check(transformMcpJsonConfig(existing: Data("{}".utf8), operation: .add, wrapperPath: nil) == .failure(.missingLauncher), "json edit: add without a launcher refused")
         check(transformMcpJsonConfig(existing: Data("{}".utf8), operation: .add, wrapperPath: "") == .failure(.missingLauncher), "json edit: add with an empty launcher refused")
 
+        let urlEntry = Data(#"{"mcpServers":{"browxai":{"url":"https://x"}}}"#.utf8)
+        check(transformMcpJsonConfig(existing: urlEntry, operation: .add, wrapperPath: jw) == .failure(.entryExists), "json edit: add never replaces another entry")
+        check(transformMcpJsonConfig(existing: bridgeForm, operation: .add, wrapperPath: jw) == .success(nil), "json edit: add of the same entry is a no-op")
+        check(parseMcpJsonDetection(urlEntry) == .present(configuredCommand: mcpEntryWithoutCommand), "json detect: url entry is an entry")
+        check(mcpJsonConfirmationText(client: .cursor, operation: .add, wrapperPath: jw).body.contains("Cursor will run:\n\n" + jw + " bridge"), "json confirm: names the launcher")
+
         check(mcpJsonBackupName(fileName: "a.json", date: Date(timeIntervalSince1970: 0)) == "a.json.browxai-bak-19700101-000000", "backup name: UTC stamp")
         check(mcpJsonBackupName(fileName: "a.json", date: Date(timeIntervalSince1970: 0), attempt: 2) == "a.json.browxai-bak-19700101-000000-2", "backup name: attempt suffix")
         check(isMcpJsonBackupName("a.json.browxai-bak-19700101-000000", fileName: "a.json") && isMcpJsonBackupName("a.json.browxai-bak-19700101-000000-3", fileName: "a.json"), "backup match: own names")
@@ -1665,14 +1723,14 @@ enum StatusModelCheck {
         check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw)), wrapperPath: jw) == .ownServer, "json status: the older entry")
         check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw, configuredArgs: ["-x"])), wrapperPath: jw) == .differentPath(jw + " -x"), "json status: other arguments")
         check(parseMcpJsonDetection(bridgeForm) == .present(configuredCommand: jw, configuredArgs: ["bridge"]), "json detect: reads the args")
-        let jUpd = mcpJsonConfirmationText(client: .cursor, operation: .update)
+        let jUpd = mcpJsonConfirmationText(client: .cursor, operation: .update, wrapperPath: nil)
         check(jUpd.body.contains("The new entry runs browxai bridge") && jUpd.body.contains("Restart Cursor after the update"), "json confirm: update names the bridge")
         check(mcpJsonStatus(jDet(true, .present(configuredCommand: "/old")), wrapperPath: jw) == .differentPath("/old"), "json status: different launcher")
         check(mcpJsonStatus(jDet(true, .unreadable("x")), wrapperPath: jw) == .unreadable("x"), "json status: unreadable")
         check(parseMcpJsonDetection(Data("nope".utf8)) == .unreadable("The file is not valid JSON."), "json detect: malformed")
         check(parseMcpJsonDetection(Data(#"{"mcpServers":{"browxai":{"command":"/x"}}}"#.utf8)) == .present(configuredCommand: "/x"), "json detect: reads the command")
         check(parseMcpJsonDetection(Data(#"{"mcpServers":3}"#.utf8)) == .unreadable("mcpServers is not an object."), "json detect: bad mcpServers")
-        let jConfirm = mcpJsonConfirmationText(client: .claudeDesktop, operation: .add)
+        let jConfirm = mcpJsonConfirmationText(client: .claudeDesktop, operation: .add, wrapperPath: nil)
         check(jConfirm.title == "Connect Browxai to Claude Desktop?" && jConfirm.body.contains("~/Library/Application Support/Claude/claude_desktop_config.json") && jConfirm.body.contains("backup"), "json confirm: names the file and the backup")
 
         // File work against a throwaway home.
@@ -1680,11 +1738,11 @@ enum StatusModelCheck {
         try? mfm.createDirectory(atPath: jhome, withIntermediateDirectories: true)
         let cfgDir = jhome + "/Library/Application Support/Claude"
         let cfg = cfgDir + "/claude_desktop_config.json"
-        let noDirMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        let noDirMsg = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
         check(noDirMsg.contains("Open Claude Desktop once") && !mfm.fileExists(atPath: cfgDir), "json io: missing folder refused and not created, got \(noDirMsg)")
         try? mfm.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
         check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .absent, "json io: absent file detected")
-        let createMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        let createMsg = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
         check(createMsg == "Connected to Claude Desktop. Quit and reopen Claude Desktop to load it.", "json io: create, got \(createMsg)")
         var cst = stat()
         check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o777) == 0o600, "json io: new file is 0600")
@@ -1694,7 +1752,7 @@ enum StatusModelCheck {
 
         let original = #"{"globalShortcut":"Ctrl+Space","mcpServers":{"other":{"command":"/o"},"browxai":{"command":"/old"}}}"#
         write(cfg, original, mode: 0o644)
-        let updMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000))
+        let updMsg = runMcpJson(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000))
         check(updMsg.hasPrefix("Updated Claude Desktop.") && updMsg.contains("backup"), "json io: update with backup, got \(updMsg)")
         let after = ((try? Data(contentsOf: URL(fileURLWithPath: cfg))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
         check(after?["globalShortcut"] as? String == "Ctrl+Space" && ((after?["mcpServers"] as? [String: Any])?["other"] as? [String: String]) == ["command": "/o"], "json io: unrelated data kept")
@@ -1703,17 +1761,17 @@ enum StatusModelCheck {
         check((try? String(contentsOfFile: cfgDir + "/" + bakName, encoding: .utf8)) == original, "json io: backup holds the exact original bytes")
         check(stat(cfgDir + "/" + bakName, &cst) == 0 && (cst.st_mode & 0o777) == 0o600, "json io: backup is 0600")
         check(((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).allSatisfy { !$0.contains("browxai-tmp") }, "json io: no temp file left behind")
-        for i in 1...5 { _ = performMcpJsonOperation(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000 + Double(i) * 10)); _ = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_005 + Double(i) * 10)) }
+        for i in 1...5 { _ = runMcpJson(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000 + Double(i) * 10)); _ = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_005 + Double(i) * 10)) }
         let baks = ((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).filter { isMcpJsonBackupName($0, fileName: "claude_desktop_config.json") }
         check(baks.count == 3, "json io: only the newest three backups stay, got \(baks.count)")
-        let sameMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_000))
+        let sameMsg = runMcpJson(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_000))
         check(sameMsg == "Claude Desktop already points at this app.", "json io: unchanged config is a no-op, got \(sameMsg)")
-        let rmMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_010))
+        let rmMsg = runMcpJson(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_010))
         check(rmMsg.hasPrefix("Removed from Claude Desktop."), "json io: remove, got \(rmMsg)")
         check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .present(configuredCommand: nil), "json io: entry gone after remove")
 
         write(cfg, "{ not json", mode: 0o644)
-        let badMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 3_000_000))
+        let badMsg = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 3_000_000))
         check(badMsg.contains("not valid JSON") && (try? String(contentsOfFile: cfg, encoding: .utf8)) == "{ not json", "json io: malformed config untouched, got \(badMsg)")
         check(!((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).contains { $0.contains("3000000") || $0.contains("browxai-tmp") }, "json io: malformed config leaves no backup or temp file")
         check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .unreadable("The file is not valid JSON."), "json io: malformed config detected")
@@ -1722,27 +1780,30 @@ enum StatusModelCheck {
         let linkTarget = jhome + "/real-config.json"
         write(linkTarget, "{}", mode: 0o644)
         symlink(linkTarget, cfg)
-        let linkMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        let linkMsg = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
         var lst = stat()
         check(linkMsg.contains("link") && lstat(cfg, &lst) == 0 && (lst.st_mode & S_IFMT) == S_IFLNK && (try? String(contentsOfFile: linkTarget, encoding: .utf8)) == "{}", "json io: symlinked config refused and untouched, got \(linkMsg)")
         try? mfm.removeItem(atPath: cfg)
         chmod(cfgDir, 0o777)
-        let openMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        let openMsg = runMcpJson(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
         check(openMsg.contains("Open Claude Desktop once") && !mfm.fileExists(atPath: cfg), "json io: world-writable folder refused, got \(openMsg)")
         chmod(cfgDir, 0o755)
 
         // Review follow-up: special mode bits are not carried over.
         write(cfg, original, mode: 0o644)
         chmod(cfg, 0o2644)
-        _ = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 4_000_000))
+        _ = runMcpJson(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 4_000_000))
         check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o7777) == 0o644, "json io: setgid bit is not carried onto the new file")
         try? mfm.removeItem(atPath: cfg)
 
         let cursorDir = jhome + "/.cursor"
         try? mfm.createDirectory(atPath: cursorDir, withIntermediateDirectories: true)
-        let cursorMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: appContents, home: jhome)
+        let cursorMsg = runMcpJson(client: .cursor, operation: .add, appContents: appContents, home: jhome)
         check(cursorMsg == "Connected to Cursor. Restart Cursor to load it." && detectMcpJsonClient(.cursor, home: jhome).file == .present(configuredCommand: fakeWrapper, configuredArgs: ["bridge"]), "json io: Cursor path, got \(cursorMsg)")
-        let noWrapperMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: jhome)
+        try? mfm.removeItem(atPath: cursorDir + "/mcp.json")
+        let movedMsg = performMcpJsonOperation(client: .cursor, operation: .add, confirmedWrapper: "/Applications/Browxai.app/Contents/Resources/bin/browxai", appContents: appContents, home: jhome, installedBundles: installed)
+        check(movedMsg.contains("changed after you confirmed it") && !mfm.fileExists(atPath: cursorDir + "/mcp.json"), "json io: a different launcher than confirmed refused, got \(movedMsg)")
+        let noWrapperMsg = runMcpJson(client: .cursor, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: jhome)
         check(noWrapperMsg.contains("no packaged launcher"), "json io: add without a launcher refused")
 
         // JSON client cards (status-companion-model.swift)
@@ -1934,10 +1995,10 @@ enum StatusModelCheck {
             wrapperPath: cardW, pendingAction: nil)
         check(!agyNotDetected.contains { $0.id == "json-antigravity" }, "antigravity: no card at all when not detected")
         check(agyNotDetected.contains { $0.id == "json-claude-desktop" && $0.headline == "Not found" }, "claude desktop still shows Not found")
-        let agyConfirm = mcpJsonConfirmationText(client: .antigravity, operation: .update)
+        let agyConfirm = mcpJsonConfirmationText(client: .antigravity, operation: .update, wrapperPath: nil)
         check(agyConfirm.body.contains("~/.gemini/config/mcp_config.json") && agyConfirm.body.contains("backup"), "antigravity: confirmation names the file and the backup")
         check(agyConfirm.body.contains("custom args or env") && agyConfirm.body.contains("backup keeps the previous copy"), "antigravity: update confirmation warns that args and env are replaced")
-        check(!mcpJsonConfirmationText(client: .antigravity, operation: .add).body.contains("custom args"), "antigravity: add confirmation has no args warning")
+        check(!mcpJsonConfirmationText(client: .antigravity, operation: .add, wrapperPath: nil).body.contains("custom args"), "antigravity: add confirmation has no args warning")
 
         // Antigravity detection and edits against a throwaway home.
         let ahome = (resolveRealPath(realMcpHome) ?? realMcpHome) + "/ahome"
@@ -1954,14 +2015,14 @@ enum StatusModelCheck {
         write(agyConfig, #"{"mcpServers":{"other":{"command":"/o"},"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":true}}}"#, mode: 0o600)
         check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: an existing config marks it installed")
         check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .disabled(configuredCommand: "node"), "antigravity detect: reads the disabled entry")
-        let agyMsg = performMcpJsonOperation(client: .antigravity, operation: .update, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_000))
+        let agyMsg = runMcpJson(client: .antigravity, operation: .update, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_000))
         check(agyMsg == "Updated Antigravity. Restart Antigravity to load it. A backup is next to the file.", "antigravity edit: update, got \(agyMsg)")
         let agyAfter = (try? Data(contentsOf: URL(fileURLWithPath: agyConfig))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let agyServers = agyAfter?["mcpServers"] as? [String: Any]
         let agyEntry = agyServers?["browxai"] as? [String: Any]
         check(agyEntry?.count == 2 && agyEntry?["command"] as? String == fakeWrapper && agyEntry?["args"] as? [String] == ["bridge"] && (agyServers?["other"] as? [String: String]) == ["command": "/o"], "antigravity edit: entry replaced with the bridge entry, other server kept")
         check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .present(configuredCommand: fakeWrapper, configuredArgs: ["bridge"]), "antigravity edit: no longer disabled")
-        let agyRm = performMcpJsonOperation(client: .antigravity, operation: .remove, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_010))
+        let agyRm = runMcpJson(client: .antigravity, operation: .remove, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_010))
         check(agyRm.hasPrefix("Removed from Antigravity."), "antigravity edit: remove, got \(agyRm)")
 
         // Capability and desktop app settings (status-capability-check.swift)

@@ -21,6 +21,7 @@
 
 import { execFile } from "node:child_process";
 import { createServer } from "node:net";
+import { readBoundedText } from "../../util/bounded-http.js";
 import { hostToolCommand } from "../../util/host-tool.js";
 
 /** The abstract-namespace socket Chrome-on-Android publishes its DevTools
@@ -327,16 +328,23 @@ export const defaultAdbRunner: AdbRunner = (args, signal) =>
     );
   });
 
-/** The default fetcher — a JSON GET with a short timeout. A non-OK status,
- *  network error, timeout, or non-JSON body surfaces as
- *  `ChromeSocketUnreachableError`. */
+/** Maximum response size accepted from a forwarded Android DevTools HTTP JSON endpoint. */
+export const ADB_DEVTOOLS_MAX_BYTES = 1024 * 1024;
+
+/** The default fetcher — a JSON GET with a short timeout, no redirects, and a
+ *  bounded streaming byte cap. A non-OK status, network error, timeout, or
+ *  non-JSON body surfaces as `ChromeSocketUnreachableError`. */
 export const defaultFetcher: Fetcher = async (url) => {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new ChromeSocketUnreachableError(`HTTP ${res.status} from ${url}`);
     }
-    return (await res.json()) as unknown;
+    return JSON.parse(await readBoundedText(res, ADB_DEVTOOLS_MAX_BYTES)) as unknown;
   } catch (err) {
     if (err instanceof ChromeSocketUnreachableError) throw err;
     const base = err instanceof Error ? err.message : String(err);

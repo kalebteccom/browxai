@@ -186,15 +186,16 @@ async function egressLanding(
   resetNote: () => Promise<string>,
 ): Promise<ToolResponse | null> {
   if (!e.egress) return null;
-  // An engine with no browser page (Safari over BiDi, a native app) gets the
-  // requested-URL check only: there is no in-browser guard to ask.
+  // An engine with no Playwright page (Safari over BiDi) has no in-browser guard
+  // to ask, so only the landed URL is checked there.
   const page = pageOf(e);
-  if (!page) return null;
-  await e.egress.idle();
-  // Only this session page's own document counts: a popup's or another tab's
-  // refusal is not this tool's, so the scheme and origin checks still run.
-  const refused = e.egress.navigationSince(since, page);
-  if (refused) return egressRefusal(tool, refused);
+  if (page) {
+    await e.egress.idle();
+    // Only this session page's own document counts: a popup's or another tab's
+    // refusal is not this tool's, so the scheme and origin checks still run.
+    const refused = e.egress.navigationSince(since, page);
+    if (refused) return egressRefusal(tool, refused);
+  }
   const line = landed ? await e.egress.check(landed) : null;
   return line ? egressRefusal(tool, line + (await resetNote())) : null;
 }
@@ -228,10 +229,11 @@ export async function checkLanding(
       ? ` (${how} ${shown}; the page was reset to about:blank)`
       : ` (${how} ${shown}; resetting the page to about:blank failed, so it is still there)`;
   };
-  const egress = await egressLanding(tool, e, landed, since, resetNote);
+  const inBrowser = !opensDeepLinks(host, tool, e);
+  // A native app opens a deep link in an app, so there is no page to judge.
+  const egress = inBrowser ? await egressLanding(tool, e, landed, since, resetNote) : null;
   if (egress) return egress;
   if (!landed) return null;
-  const inBrowser = !opensDeepLinks(host, tool, e);
   if (inBrowser && classifyNavigationUrl(landed).scheme !== BROWSER_ERROR_SCHEME) {
     const deps = schemeDepsOf(host);
     if (navigationRefusal(deps, tool, landed)) {

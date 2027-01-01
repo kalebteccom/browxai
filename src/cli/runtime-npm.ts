@@ -119,15 +119,30 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
 
 /** A plain GET of a public attestations document. npm has no command that
  *  prints one, so this is the updater's one request outside npm. It sends no
- *  credentials. */
+ *  credentials and refuses non-HTTPS URLs. */
 export async function fetchAttestations(url: string): Promise<AttestationsResult> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, message: `the attestations URL ${url} is not a valid URL` };
+  }
+  if (parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      message: `refusing non-https attestations URL ${url} (got ${parsed.protocol})`,
+    };
+  }
   try {
     const res = await fetch(url, {
       headers: { accept: "application/json" },
       redirect: "error",
       signal: AbortSignal.timeout(60_000),
     });
-    if (!res.ok) return { ok: false, message: `the registry answered ${res.status} for ${url}` };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, message: `the registry answered ${res.status} for ${url}` };
+    }
     return { ok: true, doc: JSON.parse(await readCapped(res, ATTESTATIONS_MAX_BYTES)) as unknown };
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
@@ -237,6 +252,7 @@ export async function npmInstall(
     prefix,
     `browxai@${version}`,
     "--save-exact",
+    "--package-lock",
     "--omit=dev",
     "--ignore-scripts",
     "--no-audit",

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import type { CDPSession } from "playwright-core";
 import { SecretRegistry } from "../util/secrets.js";
-import { NETWORK_MAX_PENDING_REQUESTS, NetworkBuffer, fetchResponseBody } from "./network-cdp.js";
+import {
+  NETWORK_MAX_PENDING_REQUESTS,
+  NetworkBuffer,
+  NetworkTap,
+  fetchResponseBody,
+} from "./network-cdp.js";
 import { NETWORK_MAX_URL_CHARS } from "./network-types.js";
 
 function cdpReturning(body: string, base64Encoded = false): CDPSession {
@@ -163,5 +168,54 @@ describe("NetworkBuffer URL cap", () => {
     fire("Network.loadingFailed", { requestId: "r1" });
     expect(buf.iter()[0]!.url).toBe(url);
     expect(buf.iter()[0]!.urlChars).toBeUndefined();
+  });
+});
+
+describe("CDP redirect hops", () => {
+  function fakeCdp() {
+    const handlers = new Map<string, (e: unknown) => void>();
+    return {
+      cdp: {
+        send: vi.fn(async () => undefined),
+        on: (evt: string, fn: (e: unknown) => void) => handlers.set(evt, fn),
+        off: () => undefined,
+      } as unknown as CDPSession,
+      fire: (evt: string, e: unknown) => handlers.get(evt)?.(e),
+    };
+  }
+  const redirect = (fire: (evt: string, e: unknown) => void) => {
+    const sent = (url: string, redirectResponse?: { status: number }) =>
+      fire("Network.requestWillBeSent", {
+        requestId: "r1",
+        request: { method: "GET", url },
+        type: "Document",
+        ...(redirectResponse ? { redirectResponse } : {}),
+      });
+    sent("https://off.example/start");
+    sent("https://a.example/final", { status: 302 });
+    fire("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+  };
+
+  it("keeps each hop in the session buffer", async () => {
+    const { cdp, fire } = fakeCdp();
+    const buf = new NetworkBuffer(cdp);
+    await buf.attach();
+    redirect(fire);
+    fire("Network.loadingFinished", { requestId: "r1", encodedDataLength: 7 });
+    expect(buf.iter().map((e) => [e.url, e.status, e.bytes])).toEqual([
+      ["https://off.example/start", 302, undefined],
+      ["https://a.example/final", 200, 7],
+    ]);
+  });
+
+  it("keeps each hop in an action window and counts the one off the allowlist", async () => {
+    const { cdp, fire } = fakeCdp();
+    const tap = new NetworkTap(cdp, null, (url) => url.includes("off.example"));
+    await tap.open();
+    redirect(fire);
+    const window = await tap.close();
+    expect(window.summary.total).toBe(2);
+    expect(window.requests.map((r) => r.status)).toEqual([302, 200]);
+    expect(window.offAllowlist).toBe(1);
   });
 });

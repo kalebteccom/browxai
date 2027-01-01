@@ -158,6 +158,7 @@ pub fn capture_window_png(window_id: &str) -> HelperResult<DesktopCaptureResult>
             ));
         }
         let ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let _ = GdiFlush();
         let _ = SelectObject(mem_dc, prev);
         if !ok {
             return Err(HelperError::refused(
@@ -165,7 +166,6 @@ pub fn capture_window_png(window_id: &str) -> HelperResult<DesktopCaptureResult>
                 format!("PrintWindow({window_id}, PW_RENDERFULLCONTENT) failed."),
             ));
         }
-        let _ = GdiFlush();
 
         std::slice::from_raw_parts(bits.cast::<u8>(), byte_len).to_vec()
     };

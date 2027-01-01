@@ -4,8 +4,10 @@
 // A key file must be a regular file (checked before it is opened, and opened
 // non-blocking, so a FIFO cannot hang the process), owned by this user, with
 // no group or other permission bits, in a directory others cannot write
-// (unless it is sticky, as /tmp is). Windows has no POSIX modes, so there the
-// file's ACL is the operator's to set. Nothing here prints key bytes.
+// (unless it is sticky, as /tmp is). On Windows, System32 `icacls.exe` and
+// `whoami.exe` verify that read/write access on the key file is restricted to
+// the current user, Administrators, and SYSTEM, and that the parent directory
+// grants no write rights to untrusted principals. Nothing here prints key bytes.
 
 import { createHash } from "node:crypto";
 import {
@@ -20,7 +22,20 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute } from "node:path";
-import { expandTilde } from "./win32-fs.js";
+import {
+  clampTimeout,
+  defaultExecWindowsTool,
+  isTrustedWindowsPrincipal,
+  isValidWindowsAclPath,
+  parseIcaclsOutput,
+  resolveCurrentWindowsIdentity,
+  verifyWindowsPathAcl,
+  type ParsedIcaclsAce,
+  type TrustedPrincipalPolicy,
+  type WindowsAclDeps,
+  type WindowsAclIdentity,
+} from "./windows-acl.js";
+import { expandTilde, windowsSystemToolPath } from "./win32-fs.js";
 
 export const AT_REST_KEY_FILE_ENV = "BROWX_AT_REST_KEY_FILE";
 export const AT_REST_OLD_KEY_FILES_ENV = "BROWX_AT_REST_OLD_KEY_FILES";
@@ -71,6 +86,93 @@ export interface KeyFileDeps {
   readonly uid?: () => number | undefined;
   readonly home?: string;
   readonly statSync?: (path: string) => Stats;
+  readonly windowsAcl?: WindowsAclDeps;
+}
+
+const WIN32_PRIVATE_FILE_POLICY: TrustedPrincipalPolicy = {
+  sids: new Set([
+    "S-1-5-32-544", // BUILTIN\Administrators
+    "S-1-5-18", // NT AUTHORITY\SYSTEM
+  ]),
+  names: new Set(["builtin\\administrators", "nt authority\\system"]),
+};
+
+interface WinAclState {
+  identity?: WindowsAclIdentity;
+  readonly sidCache: Map<string, string | undefined>;
+}
+
+function resolveWinIdentity(deps: KeyFileDeps, state: WinAclState): WindowsAclIdentity {
+  if (state.identity) return state.identity;
+  const identity = resolveCurrentWindowsIdentity(deps.windowsAcl);
+  if (!identity) {
+    throw configError(
+      "could not determine current Windows user SID to verify key file NTFS ACL (whoami.exe failed)",
+    );
+  }
+  state.identity = identity;
+  return identity;
+}
+
+function aceGrantsAnyAccess(ace: ParsedIcaclsAce): boolean {
+  return !ace.isDeny && ace.rights.some((r) => r !== "N");
+}
+
+/** Verify a Windows key file's NTFS ACL via System32 `icacls.exe`, failing
+ *  closed unless every read/write grant belongs to the current user,
+ *  BUILTIN\Administrators, or NT AUTHORITY\SYSTEM. */
+function checkWindowsKeyFileAcl(path: string, deps: KeyFileDeps, state: WinAclState): void {
+  if (!isValidWindowsAclPath(path)) {
+    throw configError(`the key file path ${path} is invalid for NTFS ACL inspection`);
+  }
+  const aclDeps = deps.windowsAcl ?? {};
+  const identity = resolveWinIdentity(deps, state);
+  const execTool = aclDeps.execTool ?? defaultExecWindowsTool;
+  let stdout: string;
+  try {
+    stdout = execTool(windowsSystemToolPath("icacls.exe", aclDeps.env ?? process.env), [path], {
+      encoding: "utf8",
+      timeout: clampTimeout(aclDeps.timeoutMs),
+      windowsHide: true,
+    });
+  } catch {
+    throw configError(
+      `the key file ${path} NTFS ACL could not be checked (icacls.exe failed or timed out)`,
+    );
+  }
+  const parsed = parseIcaclsOutput(stdout, path);
+  if (!parsed.ok) {
+    throw configError(`the key file ${path} NTFS ACL could not be parsed (${parsed.code})`);
+  }
+  for (const ace of parsed.aces) {
+    if (
+      aceGrantsAnyAccess(ace) &&
+      !isTrustedWindowsPrincipal(
+        ace.principal,
+        identity,
+        aclDeps,
+        state.sidCache,
+        WIN32_PRIVATE_FILE_POLICY,
+      )
+    ) {
+      throw configError(
+        `the key file ${path} grants access to another principal on NTFS. Restrict its ACL to your user, BUILTIN\\Administrators, and NT AUTHORITY\\SYSTEM`,
+      );
+    }
+  }
+}
+
+function checkWindowsKeyDirAcl(dir: string, deps: KeyFileDeps, state: WinAclState): void {
+  const aclDeps = deps.windowsAcl ?? {};
+  const identity = resolveWinIdentity(deps, state);
+  const checked = verifyWindowsPathAcl(
+    dir,
+    `the key file's directory ${dir}`,
+    aclDeps,
+    identity,
+    state.sidCache,
+  );
+  if (!checked.ok) throw configError(checked.reason);
 }
 
 function keyIdOf(key: Buffer): string {
@@ -98,11 +200,13 @@ function modeText(mode: number): string {
 }
 
 /** Throws unless `st` is a regular file that only its owner, this user, can
- *  read or write. Windows has no POSIX mode bits, so there the file's ACL is
- *  the operator's to set (documented). */
-function checkKeyStat(st: Stats, path: string, deps: KeyFileDeps): void {
+ *  read or write (via POSIX mode/uid on Unix, or System32 NTFS ACL inspection
+ *  on Windows). */
+function checkKeyStat(st: Stats, path: string, deps: KeyFileDeps, winState: WinAclState): void {
   if (!st.isFile()) throw configError(`the key file ${path} is not a regular file`);
-  if ((deps.platform ?? process.platform) !== "win32") {
+  if ((deps.platform ?? process.platform) === "win32") {
+    checkWindowsKeyFileAcl(path, deps, winState);
+  } else {
     const mode = st.mode & 0o777;
     if ((mode & 0o077) !== 0)
       throw configError(
@@ -146,17 +250,21 @@ function checkOneKeyDir(dir: string, deps: KeyFileDeps): void {
 
 /** Throws when the key file's directory (or its resolved real directory, when
  *  `path` traverses a symlink) lets other users replace the file. */
-function checkKeyDir(path: string, deps: KeyFileDeps): void {
-  if ((deps.platform ?? process.platform) === "win32") return;
+function checkKeyDir(path: string, deps: KeyFileDeps, winState: WinAclState): void {
+  const isWin = (deps.platform ?? process.platform) === "win32";
   const dir = dirname(path);
-  checkOneKeyDir(dir, deps);
+  if (isWin) checkWindowsKeyDirAcl(dir, deps, winState);
+  else checkOneKeyDir(dir, deps);
   let realDir: string;
   try {
     realDir = dirname(realpathSync(path));
   } catch (e) {
     throw configError(`the key file's directory ${dir} could not be checked (${errno(e)})`);
   }
-  if (realDir !== dir) checkOneKeyDir(realDir, deps);
+  if (realDir !== dir) {
+    if (isWin) checkWindowsKeyDirAcl(realDir, deps, winState);
+    else checkOneKeyDir(realDir, deps);
+  }
 }
 
 /** Open the key file only once it is known to be a regular file, and without
@@ -168,8 +276,9 @@ function openKeyFile(path: string, deps: KeyFileDeps): number {
   } catch (e) {
     throw configError(`the key file ${path} could not be opened (${errno(e)})`);
   }
-  checkKeyStat(st, path, deps);
-  checkKeyDir(path, deps);
+  const winState: WinAclState = { sidCache: new Map() };
+  checkKeyStat(st, path, deps, winState);
+  checkKeyDir(path, deps, winState);
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | NONBLOCK);
@@ -178,7 +287,7 @@ function openKeyFile(path: string, deps: KeyFileDeps): number {
   }
   try {
     // The path could have been swapped between the check and the open.
-    checkKeyStat(fstatSync(fd), path, deps);
+    checkKeyStat(fstatSync(fd), path, deps, winState);
   } catch (e) {
     closeSync(fd);
     throw e;

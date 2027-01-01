@@ -276,6 +276,36 @@ describe("submitToProvider", () => {
     for (const i of inits) expect(i.redirect).toBe("error");
   });
 
+  it("gives up on a provider that never answers", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    const hang = vi.fn(
+      (_url: string, init?: { signal?: AbortSignal }) =>
+        new Promise<Response>((_resolve, reject) => {
+          if (init?.signal?.aborted) reject(new Error("aborted"));
+        }),
+    );
+    const r = await submitToProvider(
+      { type: "hcaptcha", pageUrl: "https://app.example", siteKey: "sk" },
+      config,
+      hang as unknown as typeof fetch,
+      () => 0,
+    );
+    timeout.mockRestore();
+    expect(r.ok).toBe(false);
+  });
+
+  it("refuses an oversized provider reply", async () => {
+    const reply = JSON.stringify({ status: 1, request: "x".repeat(300 * 1024) });
+    const r = await submitToProvider(
+      { type: "hcaptcha", pageUrl: "https://app.example", siteKey: "sk" },
+      config,
+      vi.fn(async () => new Response(reply)),
+      () => 0,
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("exceeded");
+  });
+
   const redirectRejection = () =>
     new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
 

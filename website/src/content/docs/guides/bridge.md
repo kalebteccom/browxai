@@ -109,9 +109,8 @@ daemon and is shared.
   `BROWX_*` variable configure a stdio server, and the bridge starts none. It
   names the ones it ignored on standard error, without their values.
   `BROWX_TOOL_PROFILE` (or `--tool-profile`, accepting `full`, `core` or
-  `agy-compact`) is now honoured as a client-side `tools/list` projection over
-  the daemon's advertised tools, and exits `2` on an unknown value (previously
-  `browxai bridge` warned about and ignored `BROWX_TOOL_PROFILE`).
+  `agy-compact`) projects the daemon's advertised `tools/list` for that client
+  and exits `2` on an unknown value.
 
 The daemon's capability gate, origin rules, confirmation hooks and secret masking
 apply to every call, exactly as they do for `browxai call`. A gated tool returns

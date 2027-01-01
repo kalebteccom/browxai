@@ -135,7 +135,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     private OperatorPipeServer? _operatorServer;
     private ISupervisedProcess? _daemonProcess;
     private ISupervisedProcess? _desktopHelperProcess;
-    private bool _disposed;
+    private int _disposed;
 
     public DaemonRuntimeState DaemonState { get; private set; } = DaemonRuntimeState.Stopped;
     public DesktopHelperRuntimeState HelperState { get; private set; } = DesktopHelperRuntimeState.Off;
@@ -498,7 +498,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     /// </summary>
     public HelperSealClient? CreateSealClient()
     {
-        if (_disposed || _stagedHelper is null)
+        if (Volatile.Read(ref _disposed) != 0 || _stagedHelper is null)
         {
             return null;
         }
@@ -515,7 +515,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     private void OnDaemonProcessExited(int exitCode)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
@@ -527,7 +527,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     private void OnDesktopHelperProcessExited(int exitCode)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
@@ -726,7 +726,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     private void ThrowIfDisposed()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             throw new ObjectDisposedException(nameof(DaemonSupervisor));
         }
@@ -734,19 +734,27 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         StopDesktopHelper();
         await StopDaemonAsync().ConfigureAwait(false);
-        _stagedHelper?.Dispose();
-        _stagedHelper = null;
+        var stagedHelper = Interlocked.Exchange(ref _stagedHelper, null);
+        stagedHelper?.Dispose();
     }
 
     public void Dispose()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        if (SynchronizationContext.Current is not null)
+        {
+            Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
+            return;
+        }
         DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 }

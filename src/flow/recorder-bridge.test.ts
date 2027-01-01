@@ -112,4 +112,55 @@ describe("flowFromRecordedTrace", () => {
     expect(bridged.flow.locators.submit_2?.selector).toBe('[data-cy="submit"]');
     expect(bridged.flow.steps[2]?.target).toBe("$submit_2");
   });
+
+  it("gives two hints that slug to one name their own locators", () => {
+    const r = new Recorder();
+    r.start("collide");
+    for (const selectorHint of ['role=button[name="Save"]', 'role=button[name="Save!"]']) {
+      r.record({ type: "click", ref: "e1" }, "https://a.example.com", { selectorHint });
+    }
+    const { flow } = flowFromRecordedTrace("collide", r.inspect()!.steps);
+    expect(flow.steps.map((s) => s.target)).toEqual(["$button_save", "$button_save_2"]);
+    expect(flow.locators.button_save_2!.selector).toBe('role=button[name="Save!"]');
+  });
+
+  it("keeps a substring chooseOption in the draft and the bridged flow", () => {
+    const r = new Recorder();
+    r.start("pick");
+    r.record({ type: "chooseOption", ref: "e1", value: "Eng", exact: false }, "https://a.example", {
+      selectorHint: '[data-testid="dept"]',
+    });
+    const steps = r.inspect()!.steps;
+    expect(flowFromRecordedTrace("pick", steps).flow.steps[0]).toMatchObject({ exact: false });
+    expect(r.end().yaml).toContain("    exact: false");
+  });
+
+  it.each([[["Portland, OR"]], [[""]], [[" padded "]]])(
+    "keeps the select values %j through the draft and the bridged flow",
+    (values) => {
+      const r = new Recorder();
+      r.start("pick");
+      r.record(
+        { type: "select", ref: "e1", value: values.join(", "), values },
+        "https://a.example",
+        { selectorHint: '[data-testid="city"]' },
+      );
+      const steps = r.inspect()!.steps;
+      expect(flowFromRecordedTrace("pick", steps).flow.steps[0]).toMatchObject({ values });
+      expect(r.end().yaml).toContain(`    values: ${JSON.stringify(values)}`);
+    },
+  );
+
+  it("skips a step whose target was inside a contextRef", () => {
+    const r = new Recorder();
+    r.start("scoped");
+    r.record({ type: "click", selector: "role=button" }, "https://a.example", {
+      selectorHint: "role=button",
+      lostScope: "context",
+    });
+    const bridged = flowFromRecordedTrace("scoped", r.inspect()!.steps);
+    expect(bridged.flow.steps).toEqual([]);
+    expect(bridged.flow.locators).toEqual({});
+    expect(bridged.warnings[0]).toContain("contextRef");
+  });
 });

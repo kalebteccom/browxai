@@ -106,6 +106,7 @@ export type FixContextOverrides = Partial<
     | "out"
     | "err"
     | "run"
+    | "helperRun"
     | "confirm"
     | "evaluateLink"
     | "writeLink"

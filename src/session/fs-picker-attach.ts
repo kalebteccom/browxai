@@ -10,6 +10,7 @@
 // `createWritable()`-driven writes to the workspace.
 
 import type { BrowserContext } from "playwright-core";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, openSync, ftruncateSync, closeSync, statSync } from "node:fs";
 import { dirname, basename } from "node:path";
 import { boundPageCall } from "../util/deadline.js";
@@ -23,7 +24,9 @@ import {
 } from "../util/private-write.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard, peekPayloadToken, type BindingGuard } from "./binding-guard.js";
+import { isCrossOriginCaller } from "./binding-scope.js";
 import { contextBindingBudget } from "./context-binding-budget.js";
+import { installSharedBinding, type BindingOwner } from "./shared-binding.js";
 import {
   MAX_FS_PICKER_FILE_BYTES,
   resolveWorkspaceFsPath,
@@ -120,6 +123,15 @@ class ReplacedWritableError extends Error {
   }
 }
 
+/** A handle the answering session does not hold. Without this the page would take
+ *  the write as done. */
+class UnknownHandleError extends Error {
+  constructor() {
+    super("browxai: no open file for this handle");
+    this.name = "UnknownHandleError";
+  }
+}
+
 /** A new `createWritable()`: the next write starts the file over, or appends
  *  when the page asked to keep the existing data. The handle's byte total and
  *  its shed state carry over. */
@@ -144,6 +156,9 @@ function openWritable(target: WritableTarget, writer: number, keep: boolean): vo
  *   - The page-side init script (see `fs-picker-page-script`), re-injected
  *     by Playwright on every new document.
  *
+ * A frame whose origin differs from its tab's is denied, as the native pickers
+ * deny it. An `about:` frame counts as its parent, also when it is sandboxed.
+ *
  * Idempotent on the same context. Errors during install are logged and
  * swallowed — the page-side stub falls back to safe-by-default deny when
  * the binding is missing, so the page still doesn't deadlock.
@@ -157,6 +172,7 @@ export async function attachFsPickerPolicy(
   guard: BindingGuard = bindingGuard,
   // Masks a long suggestedName before it is cut for the record.
   secrets?: SecretRegistry | null,
+  owner?: BindingOwner,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
@@ -166,16 +182,19 @@ export async function attachFsPickerPolicy(
   // route writes to the right target file.
   const handles = new Map<string, WritableTarget>();
   let handleCounter = 0;
+  // A page can call the write binding directly, so an id must not be guessable.
+  const nextHandleId = (): string => `h${++handleCounter}-${randomBytes(12).toString("hex")}`;
 
   try {
     // Over budget a call answers deny, or never settles; it never hands out a handle.
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_fs_picker_check",
       guard.wrap(
         "fs_picker_check",
         "decision",
-        async (_source, payload: string) => {
+        async (source, payload: string) => {
           try {
             const o = JSON.parse(payload) as { api?: unknown; suggestedName?: unknown };
             const api = o.api as FsPickerApi;
@@ -191,6 +210,10 @@ export async function attachFsPickerPolicy(
               ts,
               ...(suggestedName ? { suggestedName } : {}),
             };
+            if (isCrossOriginCaller(source)) {
+              state.record({ ...baseRec, handledAs: mode === "raise" ? "raised" : "refused" });
+              return JSON.stringify({ decision: "deny" });
+            }
             switch (mode) {
               case "allow": {
                 const files = state.dequeueResponse(api) ?? [];
@@ -199,7 +222,7 @@ export async function attachFsPickerPolicy(
                   files,
                   workspaceRoot,
                   handles,
-                  () => `h${++handleCounter}`,
+                  nextHandleId,
                 );
                 state.record({ ...baseRec, handledAs: "allowed" });
                 return JSON.stringify({ decision: "allow", files: prepared });
@@ -217,7 +240,7 @@ export async function attachFsPickerPolicy(
                   askResult,
                   workspaceRoot,
                   handles,
-                  () => `h${++handleCounter}`,
+                  nextHandleId,
                 );
                 return JSON.stringify({ decision: "allow", files: prepared });
               }
@@ -251,12 +274,14 @@ export async function attachFsPickerPolicy(
           },
         },
       ),
+      () => JSON.stringify({ decision: "deny" }),
     );
 
     // A write over budget never settles (its normal reply means "written", so
     // there is no safe answer to send). The handle is closed so that a later
     // chunk cannot land after the gap and leave a file with a hole in it.
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_fs_picker_write",
       guard.wrap(
@@ -274,8 +299,12 @@ export async function attachFsPickerPolicy(
             const op = o.op;
             if (!id || !op) return undefined;
             const target = handles.get(id);
-            if (!target) return undefined;
             const ends = op === "close" || op === "abort";
+            if (!target) {
+              // On a shared context the handle can be a closed session's.
+              if (owner && !ends) throw new UnknownHandleError();
+              return undefined;
+            }
             if (target.shed && !ends) throw new ShedWriteError();
             const writer = o.writer ?? 0;
             if (op === "open") {
@@ -390,7 +419,8 @@ export async function attachFsPickerPolicy(
             if (
               err instanceof ShedWriteError ||
               err instanceof FsPickerWriteRefused ||
-              err instanceof ReplacedWritableError
+              err instanceof ReplacedWritableError ||
+              err instanceof UnknownHandleError
             ) {
               throw err;
             }
@@ -415,6 +445,9 @@ export async function attachFsPickerPolicy(
           },
         },
       ),
+      () => {
+        throw new Error("browxai: the session that opened this file has closed");
+      },
     );
   } catch (err) {
     log.warn("session.fs-picker: exposeBinding install failed; page-side stub falls back to deny", {

@@ -346,6 +346,7 @@ export class ReplayStage {
   private readonly replayer: RrwebReplayerLike;
   private readonly meta: RrwebMeta;
   private readonly clockOrigin: number;
+  private readonly onTime: ((t: number) => void) | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private playing = false;
 
@@ -358,18 +359,28 @@ export class ReplayStage {
     this.replayer = replayer;
     this.meta = replayer.getMetaData();
     this.clockOrigin = clockOrigin;
-    if (opts.onTime) {
-      // rrweb emits no continuous time event, so the playhead is sampled. 16ms
-      // tracks a 60Hz scrubber without costing a render per tick.
-      this.timer = setInterval(() => {
-        if (this.playing) opts.onTime?.(this.currentT());
-      }, 16);
-    }
-    if (opts.onFinish) {
-      replayer.on("finish", () => {
-        this.playing = false;
-        opts.onFinish?.();
-      });
+    this.onTime = opts.onTime;
+    replayer.on("finish", () => {
+      this.playing = false;
+      this.stopTimer();
+      opts.onFinish?.();
+    });
+  }
+
+  private startTimer(): void {
+    if (this.timer !== undefined || !this.onTime) return;
+    // rrweb emits no continuous time event, so the playhead is sampled only
+    // while playing. 16ms tracks a 60Hz scrubber without costing a render per tick.
+    const onTime = this.onTime;
+    this.timer = setInterval(() => {
+      if (this.playing) onTime(this.currentT());
+    }, 16);
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
     }
   }
 
@@ -465,6 +476,7 @@ export class ReplayStage {
 
   seek(t: number): void {
     this.playing = false;
+    this.stopTimer();
     try {
       this.replayer.pause(this.seekOffsetFor(t));
     } catch {
@@ -476,13 +488,16 @@ export class ReplayStage {
     this.playing = true;
     try {
       this.replayer.play(t === undefined ? undefined : this.offsetFor(t));
+      if (this.playing) this.startTimer();
     } catch {
       this.playing = false;
+      this.stopTimer();
     }
   }
 
   pause(): void {
     this.playing = false;
+    this.stopTimer();
     try {
       this.replayer.pause();
     } catch {
@@ -503,7 +518,8 @@ export class ReplayStage {
   }
 
   destroy(): void {
-    if (this.timer !== undefined) clearInterval(this.timer);
+    this.playing = false;
+    this.stopTimer();
     this.releaseFocus();
     this.replayer.destroy();
   }

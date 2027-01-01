@@ -660,3 +660,64 @@ describe("pageArchive: OOM bounds, streaming writes & single-file ceiling", () =
     ).rejects.toThrow(/single-file/);
   });
 });
+
+describe("pageArchive <base href>", () => {
+  it("drops it in directory mode so asset paths resolve, and keeps it in single-file", async () => {
+    const url = "https://example.test/static/hero.png";
+    const page = fakePage({
+      html: `<html><head><base href="/static/" target="_blank"></head><body><img src="hero.png"></body></html>`,
+      resources: [{ url, kind: "image", rawRef: "hero.png" }],
+      responses: { [url]: { ok: true, base64: TINY_PNG_B64, contentType: "image/png" } },
+    });
+    const dir = await pageArchive(page, WS, "s1", { path: "based" });
+    const index = readFileSync(join(dir.path, "index.html"), "utf8");
+    expect(index).toContain(`<base target="_blank">`);
+    expect(index).toContain(`<img src="assets/images/`);
+    expect(dir.warnings.some((w) => w.includes("<base href>"))).toBe(true);
+
+    const one = await pageArchive(page, WS, "s1", { path: "b.html", format: "single-file" });
+    expect(readFileSync(one.path, "utf8")).toContain(`<base href="/static/"`);
+  });
+});
+
+describe("pageArchive discovery", () => {
+  it("fetches only the link relations that name a file", async () => {
+    const link = (rel: string) => ({
+      getAttribute: (name: string) => (name === "rel" ? rel : name === "href" ? `/${rel}` : null),
+    });
+    const rels = [
+      "canonical",
+      "alternate",
+      "next",
+      "dns-prefetch",
+      "preconnect",
+      "stylesheet",
+      "shortcut icon",
+      "apple-touch-icon",
+      "preload",
+      "modulepreload",
+      "manifest",
+    ];
+    let script = "";
+    await pageArchive(
+      {
+        async evaluate(expr) {
+          script = expr;
+          return { html: "", baseUri: "", resources: [] };
+        },
+      },
+      WS,
+      "s1",
+      { path: "rels" },
+    );
+    const found = runInNewContext(script, {
+      URL,
+      document: {
+        baseURI: "https://x.test/",
+        documentElement: { outerHTML: "" },
+        querySelectorAll: (selector: string) => (selector === "link[href]" ? rels.map(link) : []),
+      },
+    }) as { resources: Array<{ rawRef: string }> };
+    expect(found.resources.map((r) => r.rawRef)).toEqual(rels.slice(5).map((rel) => `/${rel}`));
+  });
+});

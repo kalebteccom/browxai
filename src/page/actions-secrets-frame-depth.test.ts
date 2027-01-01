@@ -67,13 +67,13 @@ function scopedCtx(page: Page): { ctx: ActionContext; seenUrl: () => string | un
 }
 
 describe("focused-frame walk depth", () => {
-  it("stops after 16 levels when frames nest without end", async () => {
+  it("stops after 16 levels and refuses when frames nest without end", async () => {
     const { page, descents } = endlessFrames();
     const { ctx, seenUrl } = scopedCtx(page);
     const m = await materialiseValue(ctx, "<SECRET>", "focused");
-    expect(m.ok).toBe(true);
+    expect(m).toMatchObject({ ok: false, error: expect.stringContaining("more than 16 levels") });
     expect(descents()).toBe(16);
-    expect(seenUrl()).toBe("https://frame.test/16");
+    expect(seenUrl()).toBeUndefined();
   });
 
   it("reaches the innermost frame of a chain shorter than the cap", async () => {

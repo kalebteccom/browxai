@@ -323,6 +323,8 @@ export interface NativePermissionResult {
   readonly permissions: readonly string[];
   /** Platform-native permission or privacy service names applied. */
   readonly applied: readonly string[];
+  /** Android permissions the device refused while others went through. */
+  readonly notApplied?: readonly string[];
 }
 
 /** Platform runtime-permission seam attached to a `NativeSessionHandle`. */

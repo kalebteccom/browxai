@@ -37,6 +37,26 @@ function locator(spec: MockSpec) {
 }
 
 describe("probe() — post-action element observability", () => {
+  it.each([
+    { name: "a value the caller did not send", requested: undefined, shown: "••••••••" },
+    { name: "a value the caller sent", requested: "s3cr3t!x", shown: "s3cr3t!x" },
+  ])("reports a password field holding $name", async ({ requested, shown }) => {
+    const loc = locator({ inputValue: "s3cr3t!x", evaluateReturns: [true, "password", null] });
+    const r = await probe(loc, { ref: "e1" }, requested);
+    expect(r.value).toBe(shown);
+    expect(r.checked).toBeUndefined();
+  });
+
+  it.each([
+    { name: "is a registered secret", held: "s3cr3t!x", shown: "s3cr3t!x" },
+    { name: "only holds a registered secret", held: "s3cr3t!x-more", shown: "•".repeat(13) },
+  ])("reports a password value that $name", async ({ held, shown }) => {
+    const loc = locator({ inputValue: held, evaluateReturns: [true, "password", null] });
+    const cut = { mask: (s: string) => s.replace("s3cr3t!x", "<PASSWORD>"), slack: 8 };
+    const r = await probe(loc, { ref: "e1" }, undefined, undefined, cut);
+    expect(r.value).toBe(shown);
+  });
+
   it("reads the DOM value back, not the requested echo", async () => {
     // Masked input rejected the trailing digits; agent must see the actual DOM value.
     const loc = locator({

@@ -12,11 +12,11 @@
 // timestamp digest (rejecting SHA-1 and MD5). Fails closed on every error and
 // never leaks raw host paths in refusal messages.
 
-import { execFileSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import type { HelperPinSigner } from "../../../util/helper-pins-data.js";
 import { foldAsciiCase } from "../../../util/win32-fs.js";
 import {
+  defaultExecWindowsTool,
   isValidWindowsAclPath,
   resolveWindowsPowerShellPath,
   type ExecWindowsToolFn,
@@ -184,15 +184,6 @@ const clampTimeout = (ms: number | undefined): number =>
   ms === undefined || !Number.isFinite(ms)
     ? DEFAULT_AUTHENTICODE_TIMEOUT_MS
     : Math.min(MAX_AUTHENTICODE_TIMEOUT_MS, Math.max(MIN_AUTHENTICODE_TIMEOUT_MS, Math.trunc(ms)));
-
-const defaultExecWindowsTool: ExecWindowsToolFn = (file, args, opts) =>
-  execFileSync(file, [...args], {
-    encoding: "utf8",
-    timeout: opts.timeout,
-    windowsHide: true,
-    stdio: [opts.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-    ...(opts.input !== undefined ? { input: opts.input } : {}),
-  });
 
 const fail = (
   code: WindowsAuthenticodeRefusalCode,

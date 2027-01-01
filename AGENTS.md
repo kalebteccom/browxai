@@ -179,7 +179,8 @@ Any change to `website/`, the README, published docs or user-visible strings fol
 - Flat look, `--space-*` tokens, 44px tap targets, visible `:focus-visible`, transitions on `transform` and `opacity` only with a reduced-motion substitution, no horizontal scroll at 320px.
 - Plain copy. No em dashes, no "rather than" or "not just", no operator detail on public pages. A copy change updates every locale.
 - The "Design engineering checks" table in `docs/ui-rules.md` has 14 rows with stable ids (M1, A3, S7 and so on). Cite the row id in a PR or review.
-- Verify at 390 and 1280, light and dark, every shipped locale, each touched page plus the home page. Name anything not captured as unchecked. Captures stay outside the repo.
+- The 25 web design standards (W1 to W25) and the 9-check browser gate in `docs/ui-rules.md` apply to every UI change. Reading the code never closes one.
+- Verify at 390, 768 and 1280, light and dark, every shipped locale, each touched page plus the home page. Name anything not captured as unchecked. Captures stay outside the repo.
 - Every PR body carries `ui-rules checked: yes, <what was checked>` (with an `unchecked:` list), or `ui-rules checked: n/a docs only`. A UI or copy PR without it is sent back.
 
 ## Workspace + paths

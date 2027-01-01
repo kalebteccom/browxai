@@ -242,12 +242,13 @@ class BitwardenProvider implements CredentialProvider {
         username,
         _password: password,
       } as ProviderCredentialInternal;
-    } catch (e) {
+    } catch {
       return {
         ok: false,
         provider: "bitwarden",
         error: "could not parse bw output as JSON",
-        hint: sanitizeCredentialHint(e instanceof Error ? e.message : String(e)),
+        // The parser's message quotes its input, which holds the password.
+        hint: "check that `bw get item` prints only JSON and that $BW_SESSION is unlocked",
       };
     }
   }

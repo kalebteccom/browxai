@@ -4,7 +4,11 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { findingsFrom, type DoctorFacts } from "../doctor/findings-from.js";
 import { loadFindingsRegistry } from "../doctor/findings-registry.js";
-import { MACOS_DESKTOP_HELPER_APP_REL, MACOS_HELPER_SOCKET_ENV } from "../engine/index.js";
+import {
+  MACOS_DESKTOP_HELPER_APP_REL,
+  MACOS_HELPER_SOCKET_ENV,
+  macosHelperStopMarkerPath,
+} from "../engine/index.js";
 import { resolveFindings, type ResolvedFinding } from "./doctor-findings.js";
 import {
   CLI_FIX_HANDLERS,
@@ -44,8 +48,20 @@ interface HarnessOptions {
   appLauncher?: string;
   clients?: ClientConfigSnapshot;
   overrides?: FixContextOverrides;
+  /** What codesign reports as the helper's team. */
+  helperTeam?: string;
   env?: NodeJS.ProcessEnv;
   home?: string;
+}
+
+/** plutil and codesign answers for a signed app and helper. */
+function helperAnswer(file: string, args: readonly string[], helperTeam: string) {
+  const helper = String(args.at(-1)).includes("Desktop Helper.app");
+  const id = helper ? "com.kalebtec.browxai.desktop-helper" : "com.kalebtec.browxai";
+  if (file === "/usr/bin/plutil") return { status: 0, stdout: id, stderr: "" };
+  const team = helper ? helperTeam : "TEAM123456";
+  const facts = `Identifier=${id}\nTeamIdentifier=${team}\nCodeDirectory v=1 flags=0x10000(runtime)\n`;
+  return { status: 0, stdout: "", stderr: facts };
 }
 
 async function runHarness(opts: HarnessOptions) {
@@ -76,6 +92,10 @@ async function runHarness(opts: HarnessOptions) {
       run: (file, args) => {
         calls.push({ file, args });
         return { status: 0, stdout: "", stderr: "" };
+      },
+      helperRun: async (file, args) => {
+        if (file === "/usr/bin/open") calls.push({ file, args });
+        return helperAnswer(file, args, opts.helperTeam ?? "TEAM123456");
       },
       confirm: async () => true,
       uid: () => 501,
@@ -296,7 +316,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
     expect(dl.calls).toEqual([{ file: "/usr/bin/open", args: [OFFICIAL_DOWNLOAD_URL] }]);
   });
 
-  it("validates nested desktop helper containment and refuses symlink escapes", async () => {
+  it("starts only a verified nested desktop helper", async () => {
     const root = makeTempDir("browxai-helper-fix-");
     const appDir = join(root, "Browxai.app");
     const helperDir = join(appDir, MACOS_DESKTOP_HELPER_APP_REL);
@@ -318,7 +338,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
     expect(started.status).toBe(0);
     expect(started.calls).toHaveLength(1);
     expect(started.calls[0]!.file).toBe("/usr/bin/open");
-    expect(started.calls[0]!.args.slice(0, 2)).toEqual(["-g", "-a"]);
+    expect(started.calls[0]!.args.slice(-3)).toEqual(["--args", "serve", "--managed"]);
 
     const restarted = await runHarness({
       code: "permission.screen-recording-relaunch",
@@ -352,6 +372,39 @@ describe("doctor --fix <code> dispatch and validation", () => {
     });
     expect(refused.status).toBe(1);
     expect(refused.calls).toEqual([]);
+
+    // A refused helper leaves a Stop marker as it was, on a start and a restart.
+    const marker = macosHelperStopMarkerPath(socket);
+    writeFileSync(marker, "kept\n");
+    const refusedRestart = await runHarness({
+      code: "permission.screen-recording-relaunch",
+      facts: {
+        platform: "macos",
+        "capabilities.effective": ["native-desktop"],
+        "permission.screenRecording": "needs-relaunch",
+      },
+      appBundle: appDir,
+      env: { [MACOS_HELPER_SOCKET_ENV]: socket },
+      helperTeam: "OTHER00000",
+    });
+    expect(refusedRestart.status).toBe(1);
+    expect(readFileSync(marker, "utf8")).toBe("kept\n");
+
+    const otherTeam = await runHarness({
+      code: "helper.not-running",
+      facts: {
+        platform: "macos",
+        "capabilities.effective": ["native-desktop"],
+        "helper.running": false,
+      },
+      appBundle: appDir,
+      env: { [MACOS_HELPER_SOCKET_ENV]: socket },
+      helperTeam: "OTHER00000",
+    });
+    expect(otherTeam.status).toBe(1);
+    expect(otherTeam.calls).toEqual([]);
+    expect(otherTeam.err).toContain("the helper team differs");
+    expect(readFileSync(marker, "utf8")).toBe("kept\n");
   });
 
   it("handles command-link outcomes: link, shadowed refusal, replace confirmation, and fallback export line", async () => {

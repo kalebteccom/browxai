@@ -36,6 +36,7 @@ import {
   DEVICE_EMU_PAGE_SCRIPT,
 } from "./device-emu.js";
 import { BindingGuard, DEFAULT_BUDGETS } from "./binding-guard.js";
+import { bindingOwner } from "./shared-binding.js";
 import type { BrowserContext, Page } from "playwright-core";
 
 // ---- fakes ----------------------------------------------------------------
@@ -919,4 +920,148 @@ describe("attach install plumbing", () => {
       }
     },
   );
+});
+
+describe("the recorded origin is the calling frame's", () => {
+  const frame = (url: string, parent: unknown = null) => ({
+    url: () => url,
+    parentFrame: () => parent,
+  });
+
+  it.each([
+    { label: "a page claim is ignored", from: frame("https://real.test/a") },
+    {
+      label: "about:blank takes its parent's",
+      from: frame("about:blank", frame("https://real.test/")),
+    },
+  ])("$label", async ({ from }) => {
+    const h = await permissionHarness({ mode: "allow" });
+    await h.check(
+      { frame: from },
+      JSON.stringify({ permission: "camera", origin: "https://x.test" }),
+    );
+    expect(h.state.since(0)[0]).toMatchObject({ origin: "https://real.test" });
+    const n = await notificationHarness({ mode: "allow" });
+    await n.check({ frame: from }, JSON.stringify({ title: "T", origin: "https://x.test" }));
+    expect(n.state.since(0)[0]).toMatchObject({ origin: "https://real.test" });
+  });
+});
+
+// ---- several attached sessions on one context -----------------------------
+
+describe("policy bindings on a shared context", () => {
+  function shared() {
+    const bindings = new Map<string, Binding>();
+    const listeners = new Set<(p: Page) => void>();
+    const pages: Page[] = [];
+    const ctx = Object.assign(fakeContext({ bindings, pages }), {
+      on: (_e: string, fn: (p: Page) => void) => void listeners.add(fn),
+      off: (_e: string, fn: (p: Page) => void) => void listeners.delete(fn),
+    });
+    const tab = (opener: Page | null = null): Page => {
+      const page = Object.assign(fakePage(), {
+        opener: async () => opener,
+        addInitScript: vi.fn(async () => undefined),
+      });
+      pages.push(page);
+      for (const fn of listeners) fn(page);
+      return page;
+    };
+    const open = async (mode: "allow" | "deny") => {
+      const page = tab();
+      const owner = bindingOwner(ctx, page);
+      const permission = new PermissionPolicyState({ mode });
+      const notification = new NotificationPolicyState({ mode });
+      await attachPermissionPolicy(ctx, permission, async () => "deny", null, owner);
+      await attachNotificationPolicy(ctx, notification, async () => "deny", null, owner);
+      await attachFsPickerPolicy(
+        ctx,
+        new FsPickerPolicyState({ mode: "deny" }),
+        tmpdir(),
+        async () => null,
+        undefined,
+        null,
+        owner,
+      );
+      return { page, owner, permission, notification };
+    };
+    const ask = (page: Page) =>
+      bindings.get("__browx_permission_check")!({ page }, JSON.stringify({ permission: "camera" }));
+    return { ctx, bindings, listeners, tab, open, ask };
+  }
+
+  it("answers each page from the session that owns it, popups included", async () => {
+    const { open, tab, ask } = shared();
+    const a = await open("deny");
+    const b = await open("allow");
+    const popup = tab(b.page);
+    expect(await ask(a.page)).toBe("deny");
+    expect(await ask(b.page)).toBe("allow");
+    expect(await ask(popup)).toBe("allow");
+    expect(a.permission.since(0)).toHaveLength(1);
+    expect(b.permission.since(0)).toHaveLength(2);
+  });
+
+  it("answers a tab no session owns from the oldest open session", async () => {
+    const { open, tab, ask } = shared();
+    const a = await open("deny");
+    await open("allow");
+    const other = tab();
+    expect(await ask(other)).toBe("deny");
+    a.owner.release();
+    expect(await ask(other)).toBe("allow");
+    expect(a.permission.since(0)).toHaveLength(1);
+  });
+
+  it("answers a taken-over tab from the session that holds it now", async () => {
+    const { ctx, open, tab, ask } = shared();
+    const a = await open("allow");
+    const taken = new PermissionPolicyState({ mode: "deny" });
+    const hold = (page: Page) =>
+      attachPermissionPolicy(ctx, taken, async () => "deny", null, bindingOwner(ctx, page));
+    await hold(a.page);
+    expect(await ask(a.page)).toBe("deny");
+
+    const popup = tab(a.page);
+    const adopted = new PermissionPolicyState({ mode: "allow" });
+    const owner = bindingOwner(ctx, popup);
+    await attachPermissionPolicy(ctx, adopted, async () => "deny", null, owner);
+    expect(await ask(popup)).toBe("allow");
+  });
+
+  it("keeps no closed session's policy once all have closed", async () => {
+    const { bindings, listeners, open, tab, ask } = shared();
+    const a = await open("deny");
+    a.owner.release();
+    const page = tab();
+    expect(await ask(page)).toBe("allow");
+    const pick = bindings.get("__browx_fs_picker_check")!;
+    const picked = (await pick({ page }, JSON.stringify({ api: "showOpenFilePicker" }))) as string;
+    expect(JSON.parse(picked)).toEqual({ decision: "deny" });
+    expect(a.permission.since(0)).toHaveLength(0);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("refuses a write to a handle the answering session does not hold", async () => {
+    const { bindings, open } = shared();
+    const a = await open("deny");
+    const write = bindings.get("__browx_fs_picker_write")!;
+    const send = (op: string) => write({ page: a.page }, JSON.stringify({ handleId: "h1", op }));
+    await expect(send("write")).rejects.toThrow("no open file");
+    await expect(send("close")).resolves.toBeUndefined();
+  });
+
+  it("puts a notification decision on the session's own pages only", async () => {
+    const { ctx, open } = shared();
+    const a = await open("deny");
+    vi.mocked(a.page.evaluate).mockClear();
+    const b = await open("allow");
+    expect(a.page.evaluate).toHaveBeenCalledTimes(2);
+    vi.mocked(a.page.evaluate).mockClear();
+    vi.mocked(b.page.evaluate).mockClear();
+    b.notification.set({ mode: "deny" });
+    await propagateSyncDecision(ctx, b.notification);
+    expect(b.page.evaluate).toHaveBeenCalledTimes(1);
+    expect(a.page.evaluate).not.toHaveBeenCalled();
+  });
 });

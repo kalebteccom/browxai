@@ -28,11 +28,42 @@ import Foundation
 let helperVersion = "0.1.0"
 let maxSocketPathBytes = 103
 
+private let lifecycleLock = NSLock()
 private var activeSocketPath: String? = nil
 private var listenFd: Int32 = -1
 private var shouldStop = false
 private var lastActivityAt = CFAbsoluteTimeGetCurrent()
 private let activityLock = NSLock()
+
+private func isStopping() -> Bool {
+    lifecycleLock.lock()
+    defer { lifecycleLock.unlock() }
+    return shouldStop
+}
+
+private func markStopping() {
+    lifecycleLock.lock()
+    shouldStop = true
+    lifecycleLock.unlock()
+}
+
+private func setActiveSocketPath(_ path: String?) {
+    lifecycleLock.lock()
+    activeSocketPath = path
+    lifecycleLock.unlock()
+}
+
+private func setListenFd(_ fd: Int32) {
+    lifecycleLock.lock()
+    listenFd = fd
+    lifecycleLock.unlock()
+}
+
+private func currentListenFd() -> Int32 {
+    lifecycleLock.lock()
+    defer { lifecycleLock.unlock() }
+    return listenFd
+}
 /// Set for a managed helper: the Stop marker path checked before every input or
 /// mutating request, so a Stop lands before the 1 s watch timer fires.
 private var managedStopMarker: String? = nil
@@ -163,7 +194,7 @@ private func openListeningSocket(at path: String) -> Int32 {
         unlink(path)
         return -1
     }
-    activeSocketPath = path
+    setActiveSocketPath(path)
     return fd
 }
 
@@ -485,7 +516,7 @@ private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUns
     let caller = DesktopHelperCaller(role: role, connection: connectionId)
     var framer = WireLineFramer(maxBytes: maxWireLineBytes)
     var readBuf = [UInt8](repeating: 0, count: 8192)
-    while !shouldStop {
+    while !isStopping() {
         let n = read(fd, &readBuf, readBuf.count)
         if n < 0 {
             if errno == EINTR { continue }
@@ -515,13 +546,20 @@ private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUns
 }
 
 private func cleanupSocket() {
-    if listenFd >= 0 {
-        close(listenFd)
-        listenFd = -1
+    let fdToClose: Int32
+    let pathToUnlink: String?
+    lifecycleLock.lock()
+    fdToClose = listenFd
+    listenFd = -1
+    pathToUnlink = activeSocketPath
+    activeSocketPath = nil
+    lifecycleLock.unlock()
+
+    if fdToClose >= 0 {
+        close(fdToClose)
     }
-    if let path = activeSocketPath {
+    if let path = pathToUnlink {
         unlink(path)
-        activeSocketPath = nil
     }
 }
 
@@ -589,7 +627,7 @@ signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
 for src in [termSrc, intSrc] {
     src.setEventHandler {
-        shouldStop = true
+        markStopping()
         triggerOperatorStop()
         restoreAllAxTreeFlags()
         cleanupSocket()
@@ -610,7 +648,7 @@ if managed {
         guard desktopHelperStopMarkerPresent(at: stopMarker) else { return }
         triggerOperatorStop()
         stderrLog("operator Stop (\(stopMarker)), exiting")
-        shouldStop = true
+        markStopping()
         restoreAllAxTreeFlags()
         cleanupSocket()
         exit(0)
@@ -619,10 +657,11 @@ if managed {
     stopMarkerWatch = watch
 }
 
-listenFd = openListeningSocket(at: chosenSocket)
-guard listenFd >= 0 else {
+let openedListenFd = openListeningSocket(at: chosenSocket)
+guard openedListenFd >= 0 else {
     exit(1)
 }
+setListenFd(openedListenFd)
 // The socket's directory now exists and is private: put back any web tree
 // flag a killed helper left on, before the first client.
 replayAxTreeJournal(at: axTreeJournalPath(socketPath: chosenSocket))
@@ -641,8 +680,10 @@ private func exitAfterRunningWork() {
 // The acceptor polls accept() with a 1-second timeout so a standalone helper's
 // idle timer exits cleanly once no client is connected.
 let acceptor = Thread {
-    while !shouldStop {
-        var pfd = pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)
+    while !isStopping() {
+        let fd = currentListenFd()
+        guard fd >= 0 else { break }
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = poll(&pfd, 1, 1000)
         if ready < 0 {
             if errno == EINTR { continue }
@@ -655,7 +696,7 @@ let acceptor = Thread {
             }
             continue
         }
-        let clientFd = accept(listenFd, nil, nil)
+        let clientFd = accept(fd, nil, nil)
         if clientFd < 0 { continue }
         touchActivity()
         guard let connectionId = clientTable.admit() else {

@@ -20,6 +20,8 @@ import {
   resolvedToEnv,
   BUILTIN_DEFAULTS,
 } from "./config-store.js";
+import { resolveCapabilities } from "./capabilities.js";
+import "../tools/tool-metadata.js";
 
 let dir: string;
 beforeEach(() => {
@@ -363,6 +365,12 @@ describe("envLayer", () => {
 });
 
 describe("ConfigStore capability ceiling", () => {
+  it("a list that resolves to nothing stays empty through resolvedToEnv", () => {
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ user: { capabilities: ["eval"] } }));
+    const env = resolvedToEnv(new ConfigStore(dir, { BROWX_CAPABILITIES: "read" }).resolve());
+    expect([...resolveCapabilities(env).enabled]).toEqual([]);
+  });
+
   it("a saved list narrows the env set but never widens it", () => {
     writeFileSync(
       join(dir, "config.json"),

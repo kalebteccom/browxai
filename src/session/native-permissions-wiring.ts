@@ -97,17 +97,36 @@ export function buildAndroidPermissionSource(
 
       const specs = resolveNativePermissions(req.permissions);
       const androidPerms = androidPermissionsFor(specs);
+      // `pm` refuses a permission the manifest does not declare, and an app may
+      // declare only part of a group.
+      const applied: string[] = [];
+      const notApplied: string[] = [];
+      let firstFailure: unknown;
       for (const perm of androidPerms) {
-        await device.setRuntimePermission(req.action, appId, perm);
+        try {
+          await device.setRuntimePermission(req.action, appId, perm);
+          applied.push(perm);
+        } catch (err) {
+          if (
+            err instanceof NativeDeviceError &&
+            (err.code === "adb-missing" || err.code === "android-device-permissions-refused")
+          ) {
+            throw err;
+          }
+          notApplied.push(perm);
+          firstFailure ??= err;
+        }
       }
-      if (req.action === "grant") recordGrantedAndroidPermissions(handle, androidPerms);
-      else dropGrantedAndroidPermissions(handle, androidPerms);
+      if (!applied.length && notApplied.length) throw firstFailure;
+      if (req.action === "grant") recordGrantedAndroidPermissions(handle, applied);
+      else dropGrantedAndroidPermissions(handle, applied);
 
       return {
         appId,
         action: req.action,
         permissions: specs.map((s) => s.canonical),
-        applied: androidPerms,
+        applied,
+        ...(notApplied.length ? { notApplied } : {}),
       };
     },
   };

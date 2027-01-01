@@ -10,10 +10,11 @@
 // `withDeadline` against the action-timeout so the call returns even if a
 // single `snap` wedges. Capability `file-io` (the bytes hit disk).
 
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { safePathId } from "../util/filename-chars.js";
+import { ensurePrivateParent, writePrivateFile } from "../util/private-write.js";
 
 export const MIN_INTERVAL_MS = 100;
 export const MAX_INTERVAL_MS = 60_000;
@@ -220,7 +221,7 @@ async function runScheduleStep(ctx: ScheduleRunContext, i: number): Promise<bool
   const ts = ctx.clock.now() - ctx.tStart;
   // `p` inherits its $BROWX_WORKSPACE-rooted dir from `resolvedDir`.
   const p = join(ctx.resolvedDir, `${String(i).padStart(4, "0")}-${ts}.${ctx.ext}`);
-  writeFileSync(p, buf);
+  writePrivateFile(p, buf);
   ctx.paths.push(p);
   ctx.capturedAt.push(ts);
   if (i + 1 >= ctx.targetCount) return false;
@@ -245,7 +246,7 @@ export async function runSchedule(
   // rejects path-escape attempts before any byte hits disk (same chokepoint as
   // `screenshot({path})`).
   const resolvedDir = resolveWorkspaceWritePath(workspaceRoot, args.intoDir, "screenshot_schedule");
-  mkdirSync(resolvedDir, { recursive: true });
+  ensurePrivateParent(resolvedDir);
 
   const ext = (args.format ?? "png") === "jpeg" ? "jpg" : "png";
   const hasCount = typeof args.count === "number";
@@ -299,7 +300,7 @@ export function defaultScheduleDir(sessionId: string, now: Date = new Date()): s
 export function ensureWorkspaceDir(workspaceRoot: string, intoDir: string, tool: string): string {
   const resolved = resolveWorkspaceWritePath(workspaceRoot, intoDir, tool);
   // $BROWX_WORKSPACE-rooted by construction (resolveWorkspacePath above).
-  mkdirSync(resolved, { recursive: true });
+  ensurePrivateParent(resolved);
   return resolved;
 }
 

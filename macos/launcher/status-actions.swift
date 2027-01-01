@@ -74,7 +74,7 @@ func performDaemonStart(
     label: String = pinnedAgentLabel, progress: @escaping (String) -> Void = { _ in }
 ) -> ActionFeedback {
     guard let seams = systemStartAgentSeams(label: label, progress: progress) else {
-        return ActionFeedback(message: "Start refused (unexpected agent label)")
+        return ActionFeedback(message: "Start refused (unexpected agent label). Reinstall Browxai or check Settings > Advanced.")
     }
     return runStartAgent(seams)
 }
@@ -86,7 +86,7 @@ private let daemonStopWaitSec: TimeInterval = 40.0
 
 func performDaemonStop(label: String = pinnedAgentLabel) -> String {
     guard let args = launchctlStopArgs(uid: getuid(), label: label) else {
-        return "Stop refused (unexpected agent label)"
+        return "Stop refused (unexpected agent label). Reinstall Browxai or check Settings > Advanced."
     }
     let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
     if res.timedOut { return "Stop service timed out" }
@@ -105,7 +105,7 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
     guard let stopArgs = launchctlStopArgs(uid: getuid(), label: label),
         let startArgs = launchctlStartArgs(uid: getuid(), label: label)
     else {
-        return "Restart refused (unexpected agent label)"
+        return "Restart refused (unexpected agent label). Reinstall Browxai or check Settings > Advanced."
     }
     let stopRes = runLaunchctl(arguments: stopArgs, timeoutSec: 3.0)
     if stopRes.timedOut { return "Restart failed (stop timed out)" }

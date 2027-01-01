@@ -13,14 +13,14 @@ project. There is no hosted offering and none is planned.
 
 - The roadmap ([`docs/roadmap.md`](docs/roadmap.md)) defines committed
   direction.
-- The decisions log records the _why_ behind each commitment.
+- The RFCs ([`docs/rfcs/README.md`](docs/rfcs/README.md)) record the _why_ behind each commitment.
 - Owner direction settles open questions.
 - Material spec changes require a roadmap entry before merge.
 
 ## How to influence direction
 
 - Open an issue with the `kind::proposal` label.
-- Substantial proposals get a decisions-log entry whether accepted or not.
+- Substantial proposals get an RFC in [`docs/rfcs/README.md`](docs/rfcs/README.md) whether accepted or not.
 - PRs against committed roadmap phases are highest-priority for review.
 
 ## Becoming a maintainer

@@ -16,6 +16,7 @@ import type { IosNativeHandle, NativePoint } from "../engine/native-types.js";
 import type { ActionResult } from "./actionresult-types.js";
 import type * as actions from "./actions-types.js";
 import type { GestureRequest, GestureResult } from "./gesture-types.js";
+import { clampTo } from "./action-substrate-android-helpers.js";
 import { iosResult, iosUnsupported } from "./ios-actions.js";
 
 /** How far a one-shot scroll travels, as a fraction of the screen. Two thirds is
@@ -36,7 +37,18 @@ async function screenSize(handle: IosNativeHandle): Promise<{ width: number; hei
   return { width: root.rect.width, height: root.rect.height };
 }
 
-/** The from/to pair for one scroll swipe. Scrolling DOWN means dragging the
+/** `scroll({by})`: a drag of exactly that many screenshot pixels from the centre,
+ *  kept on screen, in the same units and direction as android-app. */
+function byPath(
+  screen: { width: number; height: number },
+  by: { x?: number; y?: number },
+): { from: NativePoint; to: NativePoint } {
+  const from = { x: Math.round(screen.width / 2), y: Math.round(screen.height / 2) };
+  const to = { x: from.x - (by.x ?? 0), y: from.y - (by.y ?? 0) };
+  return { from, to: clampTo(to, screen) };
+}
+
+/** The from/to pair for one scroll-to-edge swipe. Scrolling DOWN means dragging the
  *  content UP, which is the inversion every touch surface has and the one place
  *  a sign error would silently scroll the wrong way. */
 function swipePath(
@@ -73,7 +85,7 @@ export async function iosScroll(
   if (dx === 0 && dy === 0) {
     return iosUnsupported("scroll", "the request names no direction — pass `by` or `to`.");
   }
-  const path = swipePath(screen, dx, dy);
+  const path = !args.to && args.by ? byPath(screen, args.by) : swipePath(screen, dx, dy);
   for (let i = 0; i < repeats; i++) {
     await handle.driver.swipe(path.from, path.to, SWIPE_MS);
   }
@@ -88,8 +100,7 @@ export async function iosScroll(
   });
 }
 
-/** The scroll direction as a unit vector. `by` is the wheel-style delta the
- *  handler builds from `direction`; `to` is an edge. */
+/** Which way to scroll, by sign. `by` is a wheel-style delta; `to` is an edge. */
 function directionOf(args: actions.ScrollArgs): { dx: number; dy: number } {
   if (args.to) {
     return {

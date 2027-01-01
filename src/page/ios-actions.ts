@@ -141,7 +141,25 @@ export async function pointFor(
       hint: "The element is off-screen or collapsed. Scroll it into view, then re-snapshot.",
     };
   }
-  return centreOf(bounds.rect);
+  const point = centreOf(bounds.rect);
+  const screen = (await deps.handle.driver.hierarchy()).rect;
+  if (isOffScreen(point, screen)) {
+    return {
+      kind: "refusal",
+      reason: "stale-element",
+      error: "the element is off screen, so a tap at its centre would not reach it",
+      hint: "Scroll it into view with `scroll({by})`, then re-snapshot.",
+    };
+  }
+  return point;
+}
+
+/** A root that reports no size says nothing about what is on screen. */
+function isOffScreen({ x, y }: NativePoint, screen: Rect): boolean {
+  if (screen.width <= 0 || screen.height <= 0) return false;
+  return (
+    x < screen.x || y < screen.y || x >= screen.x + screen.width || y >= screen.y + screen.height
+  );
 }
 
 export function centreOf(rect: Rect): NativePoint {

@@ -8,7 +8,7 @@
 //
 // Stdout is fine: CLI subcommand.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { capabilitiesWith } from "../util/capabilities.js";
@@ -68,6 +68,21 @@ export const INIT_USAGE =
   "                            (also skipped under --no-write)\n" +
   "  --verbose                 also print where this install, its launcher and\n" +
   "                            node are\n";
+
+/** Create the workspace's `.mcp.json` at `mcpPath`, or return false when
+ *  something is already there. A symlink to a missing file is there too.
+ *  `lstat` sees it on every platform, where the exclusive flag alone follows
+ *  it on Windows. */
+function writeMcpJsonIfAbsent(mcpPath: string, data: string): boolean {
+  if (lstatSync(mcpPath, { throwIfNoEntry: false })) return false;
+  try {
+    writeFileSync(mcpPath, data, { encoding: "utf8", flag: "wx" });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  }
+}
 
 export async function runInit(args: string[], deps: InitDeps = {}): Promise<number> {
   const opts = parseArgs(args);
@@ -157,13 +172,12 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
       process.stdout.write(`  ✓ ${browxDir} already exists\n`);
     }
     const mcpPath = joinForPlatform(system.platform, workspace, ".mcp.json");
-    if (existsSync(mcpPath)) {
+    if (writeMcpJsonIfAbsent(mcpPath, mcpJsonText + "\n")) {
+      process.stdout.write(`  ✓ wrote ${mcpPath} (workspace-scope MCP config)\n`);
+    } else {
       process.stdout.write(
         `  ⚠  ${mcpPath} already exists, so it was left alone. Merge the snippet below into it by hand.\n`,
       );
-    } else {
-      writeFileSync(mcpPath, mcpJsonText + "\n", "utf8");
-      process.stdout.write(`  ✓ wrote ${mcpPath} (workspace-scope MCP config)\n`);
     }
   }
 

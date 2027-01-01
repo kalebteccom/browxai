@@ -2,6 +2,11 @@ import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/
 import { DeadlineError, withDeadline } from "../util/deadline.js";
 import { estimateTokens } from "../util/tokens.js";
 import { matchesResponse } from "../page/await_network.js";
+import {
+  checkEvalResultSize,
+  EVAL_JS_MAX_RESULT_BYTES,
+  evalResultTooLargeError,
+} from "../page/eval-result-cap.js";
 import { sanitizeUrl } from "../util/url-sanitizer.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost, ToolResponse } from "./host.js";
@@ -16,6 +21,26 @@ function determinismJson(body: object): ToolResponse {
 /** A structured `{ok:false, error}` envelope. */
 function determinismJsonError(error: string): ToolResponse {
   return determinismJson({ ok: false, error });
+}
+
+/** The refusal for a `poll_eval` value `eval_js` would refuse too (over the
+ *  result cap, or not JSON), or null when it can be returned. */
+function pollValueRefusal(value: unknown, polls: number, start: number): ToolResponse | null {
+  if (value === undefined) return null;
+  const size = checkEvalResultSize(value, EVAL_JS_MAX_RESULT_BYTES);
+  if (size.ok) return null;
+  return determinismJson({
+    ok: false,
+    error:
+      size.reason === "not-serializable"
+        ? `poll_eval: result is not JSON-serializable (${size.error}).`
+        : evalResultTooLargeError(size.bytes, EVAL_JS_MAX_RESULT_BYTES, size.exact).replace(
+            /^eval_js/,
+            "poll_eval",
+          ),
+    polls,
+    elapsedMs: Date.now() - start,
+  });
 }
 
 /**
@@ -311,6 +336,8 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
           });
         }
         if (value) {
+          const refused = pollValueRefusal(value, polls, start);
+          if (refused) return refused;
           return determinismJson({
             ok: true,
             truthy: true,
@@ -323,6 +350,8 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
         if (Date.now() - start + interval >= budget) break;
         await new Promise((r) => setTimeout(r, interval));
       }
+      const refused = pollValueRefusal(value, polls, start);
+      if (refused) return refused;
       return determinismJson({
         ok: true,
         truthy: false,

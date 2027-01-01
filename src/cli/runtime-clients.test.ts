@@ -98,9 +98,24 @@ describe("rewriteCodexToml", () => {
     );
   });
 
-  it("leaves a multi-line args array alone", () => {
+  it("leaves a multi-line args array alone and names the table it could not read", () => {
     const before = `[mcp_servers.browxai]\ncommand = "node"\nargs = [\n  "${OLD}",\n]\n`;
-    expect(rewriteCodexToml(before, SHIM)).toEqual({ after: before, names: [] });
+    expect(rewriteCodexToml(before, SHIM)).toEqual({
+      after: before,
+      names: [],
+      unread: ["browxai"],
+    });
+  });
+
+  it("does not report an unreadable table as having no browxai entry", () => {
+    let out = "";
+    const before = `[mcp_servers.browxai]\ncommand = 'node'\n`;
+    writeClientConfigs([{ id: "codex", path: "/c/config.toml" }], SHIM, {
+      read: () => before,
+      out: (s) => (out += s),
+    });
+    expect(out).toContain("can't read the table for browxai");
+    expect(out).not.toContain("no entry names");
   });
 });
 

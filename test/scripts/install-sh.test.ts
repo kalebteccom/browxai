@@ -315,6 +315,14 @@ fi
       join(stubBin, "curl"),
       `#!/bin/sh
 set -eu
+if [ "\${1:-}" = "--help" ]; then
+  if [ "\${2:-}" = "tls" ] || [ "\${2:-}" = "all" ]; then
+    if [ "\${STUB_CURL_NO_TLS13:-0}" != "1" ]; then
+      printf ' --tlsv1.3  Use TLSv1.3 or greater\\n'
+    fi
+  fi
+  exit 0
+fi
 printf '%s\\n' "$*" >>'${curlLog}'
 out=""
 url=""
@@ -586,7 +594,10 @@ describe.skipIf(process.platform === "win32")(
       expect(src).toContain("trap 'cleanup_tmp; exit 129' HUP");
       expect(src).toContain("trap 'cleanup_tmp; exit 130' INT");
       expect(src).toContain("trap 'cleanup_tmp; exit 143' TERM");
-      expect(src).toContain("--proto '=https' --proto-redir '=https' --tlsv1.2");
+      expect(src).toContain("curl_tls_flag()");
+      expect(src).toContain("--tlsv1.3");
+      expect(src).toContain("--tlsv1.2");
+      expect(src).toContain("curl --proto '=https' --proto-redir '=https' \"$_dl_tls\"");
       expect(src).toContain("--no-same-owner --no-same-permissions");
 
       // Never invokes sudo/su, eval, wget, insecure curl flags, or env URL overrides.
@@ -764,7 +775,7 @@ describe.skipIf(process.platform === "win32")(
 
       // Verify curl flags.
       const curlInvocations = readFileSync(sb.curlLog, "utf8");
-      expect(curlInvocations).toContain("--proto =https --proto-redir =https --tlsv1.2");
+      expect(curlInvocations).toContain("--proto =https --proto-redir =https --tlsv1.3");
 
       // Verify EXACT gh invocations: --source-ref help probe, auth status with
       // --hostname github.com, then exact attestation verify argv.

@@ -142,6 +142,7 @@ describe("how npm runs", () => {
           prefix,
           "browxai@0.22.0",
           "--save-exact",
+          "--package-lock",
           "--omit=dev",
           "--ignore-scripts",
           "--no-audit",
@@ -278,6 +279,17 @@ describe("fetchAttestations", () => {
     const r = await fetchAttestations(url);
     expect(r).toMatchObject({ ok: false });
     expect(r.ok ? "" : r.message).toContain(`over ${ATTESTATIONS_MAX_BYTES} bytes`);
+  });
+
+  it("refuses non-https attestations URLs without calling fetch", async () => {
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    const r = await fetchAttestations(
+      "http://registry.npmjs.org/-/npm/v1/attestations/browxai@0.22.0",
+    );
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.message).toMatch(/non-https/);
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 

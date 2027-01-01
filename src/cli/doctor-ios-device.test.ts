@@ -214,7 +214,15 @@ describe("ios-device doctor rows: each warning", () => {
   });
 
   it("warns on an unset, malformed or loopback WebDriverAgent URL, and sends nothing", async () => {
-    for (const url of [undefined, "not a url", "http://127.0.0.1:8100", "http://localhost:8100"]) {
+    for (const url of [
+      undefined,
+      "not a url",
+      "http://127.0.0.1:8100",
+      "http://localhost:8100",
+      "http://0.0.0.0:8100",
+      "http://[::ffff:127.0.0.1]:8100",
+      "http://wda.localhost:8100",
+    ]) {
       const env = { ...DEVICE_ENV, BROWX_IOS_WDA_URL: url };
       const f = deps({ env });
       const rows = await iosDeviceChecks(f.deps);

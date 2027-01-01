@@ -115,6 +115,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private readonly object _gate = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _shutdownToken;
     private readonly TaskCompletionSource _pidReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _requireExpectedPidBeforeVerify;
     private readonly TimeSpan _writeTimeout;
@@ -125,7 +126,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private ulong? _expectedDaemonStartTime100ns;
     private bool _desktopListsOutOfSync;
     private OperatorDesktopLists? _pendingDesktopLists;
-    private bool _disposed;
+    private int _disposed;
 
     public string PipeName { get; }
     public string OwnerSid { get; }
@@ -167,6 +168,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         _expectedDaemonStartTime100ns = options.ExpectedDaemonStartTime100ns;
         _requireExpectedPidBeforeVerify = options.RequireExpectedDaemonPidBeforeVerify;
         _writeTimeout = options.WriteTimeout is { } wt && wt > TimeSpan.Zero ? wt : DefaultWriteTimeout;
+        _shutdownToken = _cts.Token;
         _rejectionBudget = new MonotonicRejectionBudget(options.MaxRejectionsPerWindow, options.RejectionWindowMs);
         if (_expectedDaemonPid.HasValue || !_requireExpectedPidBeforeVerify)
         {
@@ -292,7 +294,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         {
             lock (_gate)
             {
-                return _desktopListsOutOfSync || (!_disposed && _machine.DesktopListsOutOfSync);
+                return _desktopListsOutOfSync || (Volatile.Read(ref _disposed) == 0 && _machine.DesktopListsOutOfSync);
             }
         }
     }
@@ -323,9 +325,9 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             _pendingDesktopLists = lists;
             _desktopListsOutOfSync = true;
 
-            if (_disposed || _stream is null || !_machine.IsReady)
+            if (Volatile.Read(ref _disposed) != 0 || _stream is null || !_machine.IsReady)
             {
-                if (!_disposed)
+                if (Volatile.Read(ref _disposed) == 0)
                 {
                     _ = _machine.SendDesktopLists(lists);
                 }
@@ -383,7 +385,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     [SupportedOSPlatform("windows")]
     private void StartAcceptLoop()
     {
-        _serveTask = Task.Run(() => ServeAcceptLoopAsync(_cts.Token));
+        _serveTask = Task.Run(() => ServeAcceptLoopAsync(_shutdownToken));
     }
 
     /// <summary>
@@ -651,7 +653,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         return reachedReady;
     }
 
-    private async Task<bool> ExecuteEffectsAsync(IReadOnlyList<OperatorServerEffect> effects, CancellationToken ct)
+    private async Task<bool> ExecuteEffectsAsync(
+        IReadOnlyList<OperatorServerEffect> effects,
+        CancellationToken ct,
+        bool allowDuringShutdown = false)
     {
         var shouldClose = false;
         foreach (var effect in effects)
@@ -660,7 +665,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             {
                 case OperatorServerEffectKind.Send when effect.FrameBytes is { Length: > 0 }:
                 {
-                    var wrote = await WriteFrameSerializedAsync(effect.FrameBytes, ct).ConfigureAwait(false);
+                    var wrote = await WriteFrameSerializedAsync(effect.FrameBytes, ct, allowDuringShutdown).ConfigureAwait(false);
                     if (!wrote)
                     {
                         shouldClose = true;
@@ -712,15 +717,36 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     /// with a strict bounded write timeout so a stalled daemon can never block
     /// <c>PersistenceFinished</c>, prompt answers, or subsequent pipe frames.
     /// </summary>
-    private async Task<bool> WriteFrameSerializedAsync(byte[] frameBytes, CancellationToken ct)
+    private async Task<bool> WriteFrameSerializedAsync(
+        byte[] frameBytes,
+        CancellationToken ct,
+        bool allowDuringShutdown = false)
     {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(_writeTimeout);
-        var token = timeoutCts.Token;
+        if (!allowDuringShutdown && Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
 
+        CancellationTokenSource timeoutCts;
+        try
+        {
+            timeoutCts = allowDuringShutdown || !_shutdownToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                : CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownToken);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        using var timeoutScope = timeoutCts;
+        timeoutScope.CancelAfter(_writeTimeout);
+        var token = timeoutScope.Token;
+
+        var acquired = false;
         try
         {
             await _writeLock.WaitAsync(token).ConfigureAwait(false);
+            acquired = true;
         }
         catch (ObjectDisposedException)
         {
@@ -752,13 +778,16 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         }
         finally
         {
-            try
+            if (acquired)
             {
-                _writeLock.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-                // Ignore if disposed during teardown.
+                try
+                {
+                    _writeLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Ignore if disposed during teardown.
+                }
             }
         }
     }
@@ -798,20 +827,26 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
 
         IReadOnlyList<OperatorServerEffect> shutdownEffects;
         lock (_gate)
         {
             shutdownEffects = _machine.Shutdown();
         }
-        await ExecuteEffectsAsync(shutdownEffects, CancellationToken.None).ConfigureAwait(false);
+        await ExecuteEffectsAsync(shutdownEffects, CancellationToken.None, allowDuringShutdown: true).ConfigureAwait(false);
 
-        _cts.Cancel();
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore if already disposed during teardown.
+        }
         DisconnectAndClosePipe();
         if (_serveTask is not null)
         {
@@ -829,11 +864,22 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             _machine.Dispose();
         }
         _cts.Dispose();
-        _writeLock.Dispose();
+        // Intentionally do not dispose _writeLock: SemaphoreSlim allocates no OS wait handle
+        // unless AvailableWaitHandle is accessed, and leaving it undisposed prevents
+        // ObjectDisposedException/wait-handle races with concurrent writers during teardown.
     }
 
     public void Dispose()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        if (SynchronizationContext.Current is not null)
+        {
+            Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
+            return;
+        }
         DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 

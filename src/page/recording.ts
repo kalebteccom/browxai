@@ -19,6 +19,8 @@
 // Format: minimal site-docs-flavoured YAML (the canonical shape lives in the
 // site-docs repo; consumers can post-process if they need a different dialect).
 
+import { FLOW_ACTION_TYPES } from "../flow/types.js";
+import { fitsSelectValue } from "../flow/interpolation.js";
 import type { DispatchedAction } from "./actionresult.js";
 import type { FindCandidate } from "./find.js";
 
@@ -30,12 +32,29 @@ export type RecordedRead =
   | { type: "snapshot"; scope?: string }
   | { type: "eval_js"; expr: string };
 
+export type LostScope = "frame" | "context";
+
+/** What a tool call hands the recorder about the target it resolved. */
+export interface RecordingHint {
+  selectorHint: string;
+  stability?: FindCandidate["stability"];
+  lostScope?: LostScope;
+}
+
+export const LOST_SCOPE_LABEL: Record<LostScope, string> = {
+  frame: "an iframe",
+  context: "a contextRef",
+};
+
 interface RecordedStepBase {
   id: string;
   url: string;
   selectorHint?: string;
   /** Stability of the locator at calibration time. */
   stability?: FindCandidate["stability"];
+  /** The hint resolves inside this scope, which the trace does not keep, so it
+   *  must not be replayed from the page. */
+  lostScope?: LostScope;
   /** Optional agent-supplied annotation for the doc emission. */
   annotation?: { copy: string; arrow?: string; target?: string };
   ts: number;
@@ -86,11 +105,7 @@ export class Recorder {
    *  passes the descriptor + the URL it ended at + whatever selectorHint was
    *  used to resolve the target. Best-effort: if no recording is active, this
    *  is a no-op. */
-  record(
-    descriptor: DispatchedAction,
-    url: string,
-    hint?: { selectorHint: string; stability?: FindCandidate["stability"] },
-  ): void {
+  record(descriptor: DispatchedAction, url: string, hint?: RecordingHint): void {
     if (!this.name) return;
     this.steps.push({
       kind: "action",
@@ -99,6 +114,7 @@ export class Recorder {
       url,
       selectorHint: hint?.selectorHint,
       stability: hint?.stability,
+      ...(hint?.lostScope ? { lostScope: hint.lostScope } : {}),
       ts: Date.now(),
     });
   }
@@ -106,11 +122,7 @@ export class Recorder {
   /** Record a read tool call. `hint` carries the locator the read resolved
    *  (for `find`, the top candidate) — that is what a named locator is
    *  lowered from on export. No-op when no recording is active. */
-  recordRead(
-    read: RecordedRead,
-    url: string,
-    hint?: { selectorHint: string; stability?: FindCandidate["stability"] },
-  ): void {
+  recordRead(read: RecordedRead, url: string, hint?: RecordingHint): void {
     if (!this.name) return;
     this.steps.push({
       kind: "read",
@@ -119,6 +131,7 @@ export class Recorder {
       url,
       selectorHint: hint?.selectorHint,
       stability: hint?.stability,
+      ...(hint?.lostScope ? { lostScope: hint.lostScope } : {}),
       ts: Date.now(),
     });
   }
@@ -138,15 +151,17 @@ export class Recorder {
     return { ok: true };
   }
 
-  /** End the recording. Returns the YAML draft + the step count. */
-  end(): { name: string; yaml: string; stepCount: number } {
+  /** End the recording. Returns the YAML draft, the step count and what the
+   *  draft leaves out. */
+  end(): { name: string; yaml: string; stepCount: number; warnings?: string[] } {
     if (!this.name) throw new Error("end_recording: no active recording");
     const name = this.name;
     const yaml = this.toYaml(name);
     const stepCount = this.steps.length;
+    const warnings = draftWarnings(this.steps);
     this.name = null;
     this.steps = [];
-    return { name, yaml, stepCount };
+    return { name, yaml, stepCount, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
   /** Render the recording as YAML. Minimal site-docs-flavoured shape; consumers
@@ -168,14 +183,19 @@ export class Recorder {
         lines.push(`  ${name}: ${quote(hint)}${stabilityTag}`);
       }
     }
-    lines.push("steps:");
+    lines.push(this.steps.some((s) => draftSkipReason(s) === null) ? "steps:" : "steps: []");
+    const names = locatorNames(this.steps);
     for (const step of this.steps) {
+      const skipped = draftSkipReason(step);
+      if (skipped !== null) {
+        lines.push(`  # skipped ${step.id}: ${skipped}`);
+        continue;
+      }
       lines.push(`  - id: ${step.id}`);
       lines.push(...(step.kind === "read" ? readStepYaml(step) : actionStepYaml(step)));
       const takesTarget = step.kind !== "read" || step.read.type !== "find";
-      if (step.selectorHint && hasNamedTarget(step) && takesTarget) {
-        lines.push(`    target: $${locatorNameFor(step)}`);
-      }
+      const name = names.get(step);
+      if (name !== undefined && takesTarget) lines.push(`    target: $${name}`);
       if (step.annotation) lines.push(...annotationYaml(step.annotation));
     }
     return lines.join("\n") + "\n";
@@ -190,14 +210,46 @@ export class Recorder {
       string,
       { name: string; hint: string; stability?: FindCandidate["stability"] }
     >();
-    for (const step of this.steps) {
-      if (!step.selectorHint || !hasNamedTarget(step)) continue;
-      const name = locatorNameFor(step);
+    for (const [step, name] of locatorNames(this.steps)) {
+      if (!step.selectorHint) continue;
       if (!seen.has(name))
         seen.set(name, { name, hint: step.selectorHint, stability: step.stability });
     }
     return [...seen.values()];
   }
+}
+
+/** The flow actions that do not load without a target. */
+const TARGETED_ACTIONS: ReadonlySet<string> = new Set([
+  "click",
+  "fill",
+  "hover",
+  "select",
+  "chooseOption",
+]);
+
+/** Why a flow file cannot hold a step, or null when it can. */
+export function draftSkipReason(step: RecordedStep): string | null {
+  // A `find` takes no target, so it replays without its locator.
+  if (step.lostScope && !(step.kind === "read" && step.read.type === "find")) {
+    return `the target was inside ${LOST_SCOPE_LABEL[step.lostScope]}, which a flow file cannot express`;
+  }
+  if (step.kind === "read") return null;
+  const { type } = step.action;
+  if (!(FLOW_ACTION_TYPES as ReadonlyArray<string>).includes(type)) {
+    return `a flow file has no "${type}" action`;
+  }
+  if (TARGETED_ACTIONS.has(type) && !step.selectorHint?.trim()) {
+    return `"${type}" was recorded without selectorHint`;
+  }
+  return null;
+}
+
+function draftWarnings(steps: ReadonlyArray<RecordedStep>): string[] {
+  return steps.flatMap((step) => {
+    const reason = draftSkipReason(step);
+    return reason === null ? [] : [`skipped ${step.id}: ${reason}`];
+  });
 }
 
 function actionIdBase(d: DispatchedAction): string {
@@ -215,7 +267,11 @@ function hasNamedTarget(step: RecordedStep): boolean {
 function actionStepYaml(step: RecordedActionStep): string[] {
   const lines = [`    action: ${step.action.type}`];
   const valueOrUrl = step.action.url ?? step.action.value;
-  if (valueOrUrl !== undefined) lines.push(`    value: ${quote(valueOrUrl)}`);
+  const values = step.action.values;
+  if (values !== undefined && !fitsSelectValue(values)) {
+    lines.push(`    values: ${jsonInline(values)}`);
+  } else if (valueOrUrl !== undefined) lines.push(`    value: ${quote(valueOrUrl)}`);
+  if (step.action.exact === false) lines.push("    exact: false");
   return lines;
 }
 
@@ -246,6 +302,44 @@ function annotationYaml(annotation: NonNullable<RecordedStep["annotation"]>): st
   if (annotation.arrow) lines.push(`      arrow: ${safeYamlScalar(annotation.arrow)}`);
   if (annotation.target) lines.push(`      target: ${safeYamlScalar(annotation.target)}`);
   return lines;
+}
+
+/** The locator name of every step that takes one, shared by the YAML draft, the
+ *  flow bridge and the Playwright exporter. A name belongs to one hint: a second
+ *  hint that slugs to it gets a numbered suffix. */
+export function locatorNames(
+  steps: ReadonlyArray<RecordedStep>,
+  normalize: (name: string) => string = (name) => name,
+): Map<RecordedStep, string> {
+  const named = steps
+    .filter(
+      (step) =>
+        step.selectorHint?.trim() &&
+        !step.lostScope &&
+        draftSkipReason(step) === null &&
+        hasNamedTarget(step),
+    )
+    .map((step) => ({ step, base: normalize(locatorNameFor(step)) }));
+  // A suffix never takes a name another step would have without one.
+  const bases = new Set(named.map((n) => n.base));
+  const byHint = new Map<string, string>();
+  const used = new Set<string>();
+  const names = new Map<RecordedStep, string>();
+  for (const { step, base } of named) {
+    const key = JSON.stringify([base, step.selectorHint?.trim()]);
+    let name = byHint.get(key);
+    if (name === undefined) {
+      name = base;
+      // cap: fewer than two names per step are ever taken.
+      for (let n = 2; used.has(name) || (name !== base && bases.has(name)); n += 1) {
+        name = `${base}_${n}`;
+      }
+      used.add(name);
+      byHint.set(key, name);
+    }
+    names.set(step, name);
+  }
+  return names;
 }
 
 /** Derive a stable locator name from the step's selectorHint: the testId /

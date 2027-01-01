@@ -197,7 +197,8 @@ export class SessionRegistry {
 
   /** Resolve (or lazily create) the entry for `id`. Concurrency-safe. The
    *  `spec` is only consulted on creation — once an entry exists it's returned
-   *  as-is regardless of spec. */
+   *  as-is regardless of spec. While one is being created, a call that sets any
+   *  option is refused, since that option would be dropped. */
   async get(id: string = DEFAULT_SESSION_ID, spec?: OpenSpec): Promise<SessionEntry> {
     const existing = this.entries.get(id);
     if (existing) {
@@ -208,7 +209,13 @@ export class SessionRegistry {
       return existing;
     }
     const inflight = this.creating.get(id);
-    if (inflight) return inflight.promise;
+    if (inflight) {
+      if (Object.values(spec ?? {}).every((v) => v === undefined)) return inflight.promise;
+      throw new Error(
+        `session-opening: session "${id}" is already being opened, so these options were not ` +
+          "applied. Close it with close_session, or pick another name.",
+      );
+    }
     if (this.stopped) {
       throw new Error(`server-stopping: session "${id}" was not opened, the server is stopping.`);
     }

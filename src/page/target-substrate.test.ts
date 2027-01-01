@@ -7,7 +7,6 @@ import {
 } from "./target-substrate.js";
 import { safariSubstrateBundle } from "./substrate-bundle-safari.js";
 import type { SafariSessionHandle } from "../engine/index.js";
-import type { SubstrateDeps } from "../engine/registry.js";
 import type { SessionEntry } from "../session/registry.js";
 
 // The TargetSubstrate port (RFC 0009 P1) — the structural identity of whatever a
@@ -113,7 +112,7 @@ describe("a session declaring no `page` sub-interface", () => {
     } as unknown as SessionEntry;
     expect("page" in (entry.session as object)).toBe(false);
 
-    const target = safariSubstrateBundle({} as unknown as SubstrateDeps).target(entry);
+    const target = safariSubstrateBundle({}).target(entry);
     expect(target.engine).toBe("safari");
     await expect(target.url()).resolves.toBe("https://example.test/checkout");
     await expect(target.title()).resolves.toBe("Checkout");

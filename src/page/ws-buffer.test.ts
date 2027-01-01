@@ -190,6 +190,34 @@ describe("WsBuffer — frame capture", () => {
   });
 });
 
+describe("ws_read urlPattern", () => {
+  const url = "wss://rt.example/socket?token=hunter2hunter2";
+
+  it("matches the url as returned, not the redacted query (CDP)", async () => {
+    const { cdp, fire } = fakeCdp();
+    const ws = new WsBuffer(cdp);
+    await ws.attach();
+    fire("Network.webSocketCreated", { requestId: "r1", url });
+    fire("Network.webSocketFrameReceived", {
+      requestId: "r1",
+      response: { opcode: 1, payloadData: "x" },
+    });
+    expect(ws.recent(50, "rt.example/socket").total).toBe(1);
+    expect(ws.recent(50, "token=hunter2").total).toBe(0);
+  });
+
+  it("matches the url as returned, not the redacted query (Playwright)", async () => {
+    const page = new EventEmitter();
+    const ws = new PlaywrightWsBuffer(page as unknown as Page);
+    await ws.attach();
+    const socket = Object.assign(new EventEmitter(), { url: () => url });
+    page.emit("websocket", socket);
+    socket.emit("framereceived", { payload: "x" });
+    expect(ws.recent(50, "rt.example/socket").total).toBe(1);
+    expect(ws.recent(50, "token=hunter2").total).toBe(0);
+  });
+});
+
 describe("WsBuffer — endpoint url map is bounded", () => {
   const frame = (requestId: string) => ({
     requestId,

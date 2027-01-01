@@ -137,9 +137,9 @@ export const EN = {
     "Quit Browxai, drag it into Applications, then open it from there.",
   "doctor.fix.command-shadowed":
     "Remove or rename the other browxai, or move this install's folder earlier on your PATH. Run browxai doctor --verbose to see which one runs.",
-  "doctor.fix.open-app-advanced": "Open Browxai, then Settings, Advanced, to repair it.",
+  "doctor.fix.open-app-advanced": "Open Browxai > Settings > Advanced to repair it.",
   "doctor.fix.reset-saved-list":
-    "Ask your AI tool to run reset_config, or remove the saved capability list, then restart browxai.",
+    'Ask your AI tool to run reset_config with scope "user" or "project" (or edit the saved config file when read-only to remove the saved capability list), then restart browxai.',
   "doctor.fix.install-chrome":
     "Install Google Chrome from google.com/chrome, then run browxai doctor again.",
   "doctor.fix.workspace-writable":
@@ -231,7 +231,7 @@ export const EN = {
   "setup.service.started": "The background server is running",
   "setup.service.start-confirm": "Start the background server now?",
   "setup.service.needs-approval":
-    "Allow Browxai in System Settings, Login Items, then press Enter.",
+    "Allow Browxai in System Settings > Login Items, then press Enter.",
   "setup.command.title": "Command on your PATH",
   "setup.command.ok": "browxai runs in this terminal",
   "setup.command.paste": "Paste this line into this terminal: {line}",
@@ -259,7 +259,7 @@ export const EN = {
   "setup.consent.confirmations": "Actions that need your confirmation keep asking you here.",
   "setup.permissions.title": "Desktop permissions",
   "setup.permissions.macos-terminal":
-    "Allow your terminal in System Settings, Privacy and Security, for Accessibility and Screen Recording.",
+    "Allow your terminal in System Settings > Privacy and Security for Accessibility and Screen Recording.",
   "setup.permissions.macos-app": "The Browxai app keeps these permissions across updates.",
   "setup.check.title": "Check",
   "setup.check.ok": "Everything looks ready.",
@@ -969,12 +969,12 @@ export const EN = {
     "Read-only mode is set by {envVar} in your launch environment. You can inspect settings, but changes are disabled.",
   "windows.settings.pending.summary.one": "{count} unsaved change",
   "windows.settings.pending.summary.other": "{count} unsaved changes",
-  "windows.settings.button.apply": "Apply changes",
+  "windows.settings.button.apply": "Save changes",
   "windows.settings.button.discard": "Discard",
   "windows.settings.pane.overview": "Overview",
   "windows.settings.pane.health": "Health",
   "windows.settings.pane.capabilities": "Capabilities",
-  "windows.settings.pane.desktop-apps": "Desktop apps",
+  "windows.settings.pane.desktop-apps": "Desktop Apps",
   "windows.settings.pane.browser": "Browser",
   "windows.settings.pane.attach": "Attach",
   "windows.settings.pane.phones": "Phones",
@@ -986,7 +986,8 @@ export const EN = {
   "windows.settings.pane.general": "General",
   "windows.settings.pane.advanced": "Advanced",
   "windows.settings.unsaved.title": "Discard unsaved changes?",
-  "windows.settings.unsaved.body": "You have unsaved changes. Continuing will discard them.",
+  "windows.settings.unsaved.body":
+    "Your unsaved edits in this window will be lost. Saved settings stay as they are.",
   "windows.settings.unsaved.confirm": "Discard changes",
   "windows.settings.unsaved.stay": "Keep editing",
   "windows.settings.saved.live": "Saved. Changes are active now.",
@@ -994,7 +995,7 @@ export const EN = {
     "Saved. Browxai restarted its service to apply these changes.",
   "windows.settings.saved.restart-needed":
     "Saved. Start or restart the Browxai service to apply these changes.",
-  "windows.settings.apply.title": "Apply settings changes?",
+  "windows.settings.apply.title": "Save settings changes?",
   "windows.settings.apply.subtitle.one": "Review {count} pending change before saving.",
   "windows.settings.apply.subtitle.other": "Review {count} pending changes before saving.",
   "windows.settings.apply.diff-row": "{before} -> {after}",

@@ -35,12 +35,14 @@
 // inline AND/OR write it to a workspace-rooted path (same posture as
 // `dump_storage_state` — workspace-rooted, escape-rejected).
 
-import { locatorNameFor } from "./recording.js";
+import { secretPlaceholderName, splitSelectValue } from "../flow/interpolation.js";
+import { LOST_SCOPE_LABEL, locatorNameFor, locatorNames } from "./recording.js";
 import type {
   RecordedStep,
   RecordedActionStep,
   RecordedReadStep,
   RecordedRead,
+  LostScope,
 } from "./recording.js";
 import type { DispatchedAction } from "./actionresult.js";
 
@@ -152,9 +154,10 @@ function renderReadTail(locatorVars: string[], resultVars: string[]): string[] {
 function assignVarNames(steps: ReadonlyArray<RecordedStep>): Map<string, string> {
   const used = new Set<string>();
   const names = new Map<string, string>();
+  const locators = locatorNames(steps);
   for (const step of steps) {
     if (step.kind !== "read" || step.read.type === "snapshot") continue;
-    const base = varNameFor(step);
+    const base = varNameFor(step, locators.get(step));
     let name = base;
     // bound: `used` only ever holds one name per earlier step, so the suffix
     // can collide at most `steps.length - 1` times before it is free.
@@ -165,8 +168,8 @@ function assignVarNames(steps: ReadonlyArray<RecordedStep>): Map<string, string>
   return names;
 }
 
-function varNameFor(step: RecordedReadStep): string {
-  return identifier(step.read.type === "find" ? locatorNameFor(step) : step.id);
+function varNameFor(step: RecordedReadStep, locator?: string): string {
+  return identifier(step.read.type === "find" ? (locator ?? locatorNameFor(step)) : step.id);
 }
 
 function identifier(raw: string): string {
@@ -190,7 +193,12 @@ function lowerNavigation(a: DispatchedAction): LoweredStep | null {
 }
 
 export function lowerStep(step: RecordedStep, varName?: string): LoweredStep {
+  if (step.lostScope) return lowerLostScope(step, step.lostScope);
   if (step.kind === "read") return lowerRead(step, varName ?? varNameFor(step));
+  return lowerAction(step);
+}
+
+function lowerAction(step: RecordedActionStep): LoweredStep {
   const a = step.action;
   const nav = lowerNavigation(a);
   if (nav) return nav;
@@ -198,17 +206,17 @@ export function lowerStep(step: RecordedStep, varName?: string): LoweredStep {
     case "click":
       return targeted(step, (loc) => [`await ${loc}.click();`]);
     case "fill":
-      return targeted(step, (loc) => [`await ${loc}.fill(${jsString(a.value ?? "")});`]);
+      return targeted(step, (loc) => [`await ${loc}.fill(${valueExpr(a.value ?? "")});`]);
     case "hover":
       return targeted(step, (loc) => [`await ${loc}.hover();`]);
     case "select":
-      return lowerSelect(step, a.value ?? "");
+      return lowerSelect(step, a.values ?? splitSelectValue(a.value ?? ""));
     case "press":
       return lowerPress(step, a.value ?? "");
     case "waitFor":
       return lowerWaitFor(step, a.value ?? "");
     case "chooseOption":
-      return lowerChooseOption(step, a.value ?? "");
+      return lowerChooseOption(step, a.value ?? "", a.exact !== false);
     default:
       // Unknown action type — emit a TODO placeholder so the spec still parses,
       // and bump the `unhandled` counter so the caller sees the gap.
@@ -223,23 +231,44 @@ export function lowerStep(step: RecordedStep, varName?: string): LoweredStep {
   }
 }
 
-/** `select` records values as a comma-joined string; lower to `selectOption([...])`
- *  (the array form is unambiguous and accepts a single value too). */
-function lowerSelect(step: RecordedActionStep, value: string): LoweredStep {
-  const values = value
-    .split(",")
-    .map((v) => v.trim())
-    .filter((v) => v.length > 0);
+/** A hint from inside a frame or a `contextRef` would act page-wide, so the
+ *  step is left for a person to write. */
+function lowerLostScope(step: RecordedStep, scope: LostScope): LoweredStep {
+  const what = step.kind === "action" ? step.action.type : `${step.read.type} read (${step.id})`;
+  return {
+    lines: [
+      `// TODO: the ${commentSafe(what)} target was inside ${LOST_SCOPE_LABEL[scope]}, which the ` +
+        `recording does not keep; write this step by hand. Selector inside that scope: ` +
+        `${commentSafe(jsString(step.selectorHint ?? ""))}`,
+    ],
+    fragile: false,
+    handled: false,
+  };
+}
+
+/** Lower to `selectOption([...])`: the array form is unambiguous and accepts a
+ *  single value too. */
+function lowerSelect(step: RecordedActionStep, values: string[]): LoweredStep {
   const literal = "[" + values.map(jsString).join(", ") + "]";
   return targeted(step, (loc) => [`await ${loc}.selectOption(${literal});`]);
 }
 
 /** `press` may target an element (`locator.press`) or the page (`page.keyboard.press`). */
 function lowerPress(step: RecordedActionStep, key: string): LoweredStep {
+  // A secret is text to type: `press` takes a single key name.
+  const secret = secretPlaceholderName(key) !== undefined;
+  const arg = valueExpr(key);
   if (step.selectorHint) {
-    return targeted(step, (loc) => [`await ${loc}.press(${jsString(key)});`]);
+    const verb = secret ? "pressSequentially" : "press";
+    return targeted(step, (loc) => [`await ${loc}.${verb}(${arg});`]);
   }
-  return handledLines([`await page.keyboard.press(${jsString(key)});`]);
+  return handledLines([`await page.keyboard.${secret ? "type" : "press"}(${arg});`]);
+}
+
+/** A recorded secret alias is read from the environment variable of its name. */
+function valueExpr(value: string): string {
+  const name = secretPlaceholderName(value);
+  return name === undefined ? jsString(value) : `process.env.${name}!`;
 }
 
 /** `waitFor` lowers to a page-level visible-text wait (`text:<...>`) or an
@@ -256,13 +285,17 @@ function lowerWaitFor(step: RecordedActionStep, value: string): LoweredStep {
 
 /** `choose_option` is a compound (open-trigger → click-option) emitted as two
  *  clicks with a review-the-wait comment. */
-function lowerChooseOption(step: RecordedActionStep, optionText: string): LoweredStep {
+function lowerChooseOption(
+  step: RecordedActionStep,
+  optionText: string,
+  exact: boolean,
+): LoweredStep {
   const loc = locatorExprFor(step);
   return {
     lines: [
       "// choose_option lowered as trigger-click + option-click; review the wait between them.",
       `await ${loc}.click();`,
-      `await page.getByRole("option", { name: ${jsString(optionText)} }).first().click();`,
+      `await page.getByRole("option", { name: ${jsString(optionText)}, exact: ${exact} }).first().click();`,
     ],
     fragile: isFragile(step),
     handled: true,
@@ -461,8 +494,13 @@ export function locatorExprFor(step: RecordedStep): string {
   return locatorExprFromHint(hint);
 }
 
-/** Pure; exported for unit tests. */
+/** Pure; exported for unit tests. `.first()` as `parseSelectorHint` narrows, so
+ *  a spec does not fail strict mode where browxai acted on the first match. */
 export function locatorExprFromHint(hint: string): string {
+  return `${baseLocatorExpr(hint)}.first()`;
+}
+
+function baseLocatorExpr(hint: string): string {
   const s = hint.trim();
 
   // Attribute form — `[data-testid="..."]` and the wider attribute family
@@ -520,6 +558,23 @@ function commentSafe(value: string): string {
  *  browxai's off-by-default `eval` capability; the exported `page.evaluate`
  *  call has no such gate, so the provenance has to be stated in-source. */
 function specNotes(steps: ReadonlyArray<RecordedStep>): string[] {
+  return [...secretNotes(steps), ...evalNotes(steps)];
+}
+
+function secretNotes(steps: ReadonlyArray<RecordedStep>): string[] {
+  const names = steps.flatMap((s) => {
+    if (s.kind !== "action" || (s.action.type !== "fill" && s.action.type !== "press")) return [];
+    return secretPlaceholderName(s.action.value ?? "") ?? [];
+  });
+  if (names.length === 0) return [];
+  return [
+    `// Set these environment variables to the secret values before running:`,
+    `// ${[...new Set(names)].join(", ")}.`,
+    `//`,
+  ];
+}
+
+function evalNotes(steps: ReadonlyArray<RecordedStep>): string[] {
   const hasEval = steps.some((s) => s.kind === "read" && s.read.type === "eval_js");
   if (!hasEval) return [];
   return [

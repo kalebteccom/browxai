@@ -130,6 +130,7 @@ export async function handleNativeGrantPermissions(
     appId: result.appId,
     permissions: result.permissions,
     applied: result.applied,
+    ...(result.notApplied ? { notApplied: result.notApplied } : {}),
   });
 }
 

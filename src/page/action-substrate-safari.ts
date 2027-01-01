@@ -13,6 +13,7 @@ import type { ActionSubstrate } from "./action-substrate-types.js";
 import type * as actions from "./actions.js";
 import type { RefRegistry } from "./refs.js";
 import type { SafariSessionHandle } from "../engine/index.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import { directDispatchUnsupported } from "./actions-direct-dispatch.js";
 import {
   touchDispatchUnsupported,
@@ -32,6 +33,7 @@ export class SafariActionSubstrate implements ActionSubstrate {
   constructor(
     private readonly handle: SafariSessionHandle,
     private readonly refs: RefRegistry,
+    private readonly secrets?: SecretRegistry,
   ) {}
   async navigate(args: actions.NavigateArgs): Promise<ActionResult> {
     return safariNavigate(this.handle, args.url);
@@ -43,11 +45,11 @@ export class SafariActionSubstrate implements ActionSubstrate {
     return safariClick(this.handle, this.refs, args.target);
   }
   async fill(args: actions.FillArgs): Promise<ActionResult> {
-    return safariFill(this.handle, this.refs, args.target, args.value);
+    return safariFill(this.handle, this.refs, args.target, args.value, this.secrets);
   }
   async press(args: actions.PressArgs): Promise<ActionResult> {
     return args.target
-      ? safariPress(this.handle, this.refs, args.target, args.key)
+      ? safariPress(this.handle, this.refs, args.target, args.key, this.secrets)
       : safariUnsupportedAction("press");
   }
   async hover(): Promise<ActionResult> {

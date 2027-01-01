@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { A11yNode } from "./a11y-types.js";
-import type { NativeRefRecipe } from "./native-hierarchy.js";
+import { composeNativeTree, parseHierarchy, type NativeRefRecipe } from "./native-hierarchy.js";
 import { type NativeRecipeView, resolveRecipe } from "./native-query.js";
 import { REF_MAX_NAME_CHARS, RefRegistry } from "./refs.js";
 
@@ -54,5 +54,56 @@ describe("resolveRecipe with a cut name", () => {
   it("still compares a short name whole", () => {
     const view = screenOf(["Save as", "Save"]);
     expect(resolveRecipe(view, storedRecipe("Save")).map((m) => m.ref)).toEqual(["e2"]);
+  });
+});
+
+/** Compose a list of rows that all carry one resource-id. */
+function rows(refs: RefRegistry, names: string[]) {
+  const xml = names
+    .map(
+      (name, i) =>
+        `<node class="android.widget.Button" package="com.demo" resource-id="com.demo:id/row" ` +
+        `text="${name}" clickable="true" enabled="true" bounds="[0,${i * 100}][400,${i * 100 + 90}]" />`,
+    )
+    .join("");
+  return composeNativeTree(parseHierarchy(`<hierarchy rotation="0">${xml}</hierarchy>`), refs);
+}
+
+/** The recipe minted for the row called `name`, as the registry gives it back
+ *  once that screen is gone. */
+function mintedRow(refs: RefRegistry, names: string[], name: string): NativeRefRecipe {
+  const tree = rows(refs, names);
+  const ref = [...tree.recipes].find(([, r]) => r.name === name)![0];
+  const stored = refs.locatorOf(ref)!;
+  return { ...stored, path: stored.nativePath!, bounds: null };
+}
+
+describe("resolveRecipe with a shared test id", () => {
+  const resolve = (refs: RefRegistry, recipe: NativeRefRecipe, now: string[]) =>
+    resolveRecipe(rows(refs, now), recipe).map((m) => m.node.name);
+
+  it("picks the row by its name", () => {
+    const refs = new RefRegistry();
+    const recipe = mintedRow(refs, ["Milk", "Eggs"], "Eggs");
+    expect(resolve(refs, recipe, ["Bread", "Eggs", "Milk"])).toEqual(["Eggs"]);
+  });
+
+  it("does not take another row when one is left", () => {
+    const refs = new RefRegistry();
+    const recipe = mintedRow(refs, ["Milk", "Eggs"], "Eggs");
+    expect(resolve(refs, recipe, ["Milk"])).toEqual([]);
+  });
+
+  it("stays shared after a read that saw only that row", () => {
+    const refs = new RefRegistry();
+    mintedRow(refs, ["Milk", "Eggs"], "Eggs");
+    const recipe = mintedRow(refs, ["Eggs"], "Eggs");
+    expect(resolve(refs, recipe, ["Milk"])).toEqual([]);
+  });
+
+  it("follows an element with its own id through a rename", () => {
+    const refs = new RefRegistry();
+    const recipe = mintedRow(refs, ["Cart (1)"], "Cart (1)");
+    expect(resolve(refs, recipe, ["Cart (2)"])).toEqual(["Cart (2)"]);
   });
 });

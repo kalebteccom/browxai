@@ -299,6 +299,12 @@ export function screenSizeArgs(serial?: string): readonly string[] {
   return [...serialFlag(serial), "shell", "wm", "size"];
 }
 
+/** `adb -s <serial> shell dumpsys window displays`: each display's current,
+ *  rotated size, which `wm size` does not report. */
+export function displaysArgs(serial?: string): readonly string[] {
+  return [...serialFlag(serial), "shell", "dumpsys", "window", "displays"];
+}
+
 /** `adb -s <serial> shell getprop <name>` — one system property. */
 export function getPropArgs(name: string, serial?: string): readonly string[] {
   return [...serialFlag(serial), "shell", "getprop", shellQuote(name)];
@@ -487,6 +493,15 @@ export function parseScreenSize(wmSize: string): { width: number; height: number
   const m = override ?? physical;
   if (!m) return null;
   return { width: Number(m[1]), height: Number(m[2]) };
+}
+
+/** `cur=WxH` of the default display in `dumpsys window displays`. */
+export function parseCurrentDisplaySize(dump: string): { width: number; height: number } | null {
+  const block = dump
+    .split(/(?=Display: mDisplayId=)/)
+    .find((b) => /^Display: mDisplayId=0\b/.test(b));
+  const m = /\bcur=(\d+)x(\d+)/.exec(block ?? "");
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
 }
 
 /** The `<package>/<activity>` component from `cmd package resolve-activity

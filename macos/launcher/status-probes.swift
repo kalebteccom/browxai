@@ -16,6 +16,41 @@ private let maxHelperResponseBytes = 64 * 1024
 
 // MARK: - Bounded /bin/launchctl runner
 
+private let maxLaunchctlOutputBytes = 1_000_000
+
+private func drainPipeNonBlocking(
+    fd: Int32,
+    into buffer: inout Data,
+    limit: Int,
+    scratch: inout [UInt8]
+) -> (open: Bool, truncated: Bool) {
+    var truncated = false
+    while true {
+        let n = scratch.withUnsafeMutableBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return read(fd, base, raw.count)
+        }
+        if n > 0 {
+            if buffer.count < limit {
+                let take = min(n, limit - buffer.count)
+                buffer.append(contentsOf: scratch[0..<take])
+                if take < n { truncated = true }
+            } else {
+                truncated = true
+            }
+            continue
+        }
+        if n == 0 {
+            return (false, truncated)
+        }
+        if errno == EINTR { continue }
+        if errno == EAGAIN || errno == EWOULDBLOCK {
+            return (true, truncated)
+        }
+        return (false, truncated)
+    }
+}
+
 struct LaunchctlResult {
     let exitCode: Int32
     let stdout: String
@@ -24,13 +59,21 @@ struct LaunchctlResult {
 }
 
 /// Run `/bin/launchctl` with fixed arguments (no shell) and a hard deadline
-/// with SIGTERM -> SIGKILL escalation.
+/// with SIGTERM -> SIGKILL escalation. Reads stdout/stderr synchronously via
+/// non-blocking `poll()` + bounded buffers so there are no unsynchronized
+/// cross-thread reads or leaked reader tasks, and always closes read handles.
 func runLaunchctl(arguments: [String], timeoutSec: TimeInterval = 2.0) -> LaunchctlResult {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
     proc.arguments = arguments
     let outPipe = Pipe()
     let errPipe = Pipe()
+    let outHandle = outPipe.fileHandleForReading
+    let errHandle = errPipe.fileHandleForReading
+    defer {
+        try? outHandle.close()
+        try? errHandle.close()
+    }
     proc.standardOutput = outPipe
     proc.standardError = errPipe
 
@@ -50,21 +93,83 @@ func runLaunchctl(arguments: [String], timeoutSec: TimeInterval = 2.0) -> Launch
         )
     }
 
-    var outData = Data()
-    var errData = Data()
-    let ioGroup = DispatchGroup()
-    ioGroup.enter()
-    DispatchQueue.global(qos: .utility).async {
-        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        ioGroup.leave()
-    }
-    ioGroup.enter()
-    DispatchQueue.global(qos: .utility).async {
-        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        ioGroup.leave()
+    let outFd = outHandle.fileDescriptor
+    let errFd = errHandle.fileDescriptor
+    for fd in [outFd, errFd] where fd >= 0 {
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
     }
 
-    let waitResult = done.wait(timeout: .now() + timeoutSec)
+    let deadline = CFAbsoluteTimeGetCurrent() + timeoutSec
+    var exitDrainDeadline: TimeInterval? = nil
+    var exited = false
+    var outOpen = outFd >= 0
+    var errOpen = errFd >= 0
+    var outData = Data()
+    var errData = Data()
+    var outTruncated = false
+    var errTruncated = false
+    var scratch = [UInt8](repeating: 0, count: 4096)
+
+    while outOpen || errOpen {
+        if !exited && done.wait(timeout: .now()) == .success {
+            exited = true
+            exitDrainDeadline = min(deadline, CFAbsoluteTimeGetCurrent() + 0.3)
+        }
+        let activeDeadline = exitDrainDeadline ?? deadline
+        let remaining = activeDeadline - CFAbsoluteTimeGetCurrent()
+        if remaining <= 0 { break }
+
+        var pfds: [pollfd] = []
+        if outOpen { pfds.append(pollfd(fd: outFd, events: Int16(POLLIN), revents: 0)) }
+        if errOpen { pfds.append(pollfd(fd: errFd, events: Int16(POLLIN), revents: 0)) }
+
+        let maxSliceMs: Double = exited ? remaining * 1000.0 : min(remaining * 1000.0, 50.0)
+        let waitMs = Int32(max(1.0, min(maxSliceMs, Double(Int32.max))))
+        let ready = pfds.withUnsafeMutableBufferPointer { buf in
+            poll(buf.baseAddress, nfds_t(buf.count), waitMs)
+        }
+        if ready < 0 {
+            if errno == EINTR { continue }
+            break
+        }
+        if ready == 0 {
+            continue
+        }
+        for pfd in pfds {
+            let events = pfd.revents
+            if (events & Int16(POLLNVAL)) != 0 {
+                if pfd.fd == outFd { outOpen = false }
+                if pfd.fd == errFd { errOpen = false }
+                continue
+            }
+            if (events & Int16(POLLIN | POLLHUP | POLLERR)) != 0 {
+                if pfd.fd == outFd {
+                    let res = drainPipeNonBlocking(
+                        fd: outFd, into: &outData, limit: maxLaunchctlOutputBytes, scratch: &scratch
+                    )
+                    outOpen = res.open
+                    outTruncated = outTruncated || res.truncated
+                } else if pfd.fd == errFd {
+                    let res = drainPipeNonBlocking(
+                        fd: errFd, into: &errData, limit: maxLaunchctlOutputBytes, scratch: &scratch
+                    )
+                    errOpen = res.open
+                    errTruncated = errTruncated || res.truncated
+                }
+            }
+        }
+    }
+
+    let waitResult: DispatchTimeoutResult
+    if exited {
+        waitResult = .success
+    } else {
+        let remaining = max(0.0, deadline - CFAbsoluteTimeGetCurrent())
+        waitResult = done.wait(timeout: .now() + remaining)
+    }
     if waitResult == .timedOut {
         proc.terminate()
         if done.wait(timeout: .now() + 0.3) == .timedOut {
@@ -76,10 +181,26 @@ func runLaunchctl(arguments: [String], timeoutSec: TimeInterval = 2.0) -> Launch
         }
         return LaunchctlResult(exitCode: -1, stdout: "", stderr: "launchctl timed out", timedOut: true)
     }
-    _ = ioGroup.wait(timeout: .now() + 0.3)
 
-    let stdout = String(data: outData, encoding: .utf8) ?? ""
-    let stderr = String(data: errData, encoding: .utf8) ?? ""
+    if outOpen {
+        let res = drainPipeNonBlocking(
+            fd: outFd, into: &outData, limit: maxLaunchctlOutputBytes, scratch: &scratch
+        )
+        outTruncated = outTruncated || res.truncated
+    }
+    if errOpen {
+        let res = drainPipeNonBlocking(
+            fd: errFd, into: &errData, limit: maxLaunchctlOutputBytes, scratch: &scratch
+        )
+        errTruncated = errTruncated || res.truncated
+    }
+
+    let stdout = outTruncated
+        ? String(decoding: outData, as: UTF8.self)
+        : (String(data: outData, encoding: .utf8) ?? "")
+    let stderr = errTruncated
+        ? String(decoding: errData, as: UTF8.self)
+        : (String(data: errData, encoding: .utf8) ?? "")
     return LaunchctlResult(
         exitCode: proc.terminationStatus,
         stdout: stdout,

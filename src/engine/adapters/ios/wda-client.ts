@@ -21,6 +21,8 @@
 // response-envelope unwrapping are what these tests cover without a simulator —
 // the same split `adb.ts` draws between pure logic and the IO that needs a device.
 
+import { readBoundedText } from "../../../util/bounded-http.js";
+
 /** The one IO primitive this client needs. Injected so every endpoint and every
  *  envelope shape is unit-testable with no WebDriverAgent running. */
 export type Http = (
@@ -126,24 +128,29 @@ function unwrap(text: string, status: number): unknown {
   return value;
 }
 
-/** The default `Http` — `fetch` with a bounded timeout. A transport-level failure
- *  becomes `WdaUnreachableError`; an HTTP-level refusal is handed on so `unwrap`
+/** Maximum response size accepted from WebDriverAgent (XML/JSON hierarchy or screenshot). */
+export const WDA_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+/** The default `Http` — `fetch` with a bounded timeout, no redirects, and a
+ *  bounded streaming byte cap. A transport-level failure becomes
+ *  `WdaUnreachableError`; an HTTP-level refusal is handed on so `unwrap`
  *  can read WebDriverAgent's own error code out of the body. */
 export function defaultHttp(timeoutMs = 30_000, target: WdaTarget = "simulator"): Http {
   return async (url, init) => {
-    let res: Response;
     try {
-      res = await fetch(url, {
+      const res = await fetch(url, {
         method: init.method,
         ...(init.body !== undefined
           ? { body: init.body, headers: { "content-type": "application/json" } }
           : {}),
+        redirect: "error",
         signal: AbortSignal.timeout(timeoutMs),
       });
+      const text = await readBoundedText(res, WDA_MAX_RESPONSE_BYTES);
+      return { ok: res.ok, status: res.status, text };
     } catch (err) {
       throw new WdaUnreachableError(url, err instanceof Error ? err.message : String(err), target);
     }
-    return { ok: res.ok, status: res.status, text: await res.text() };
   };
 }
 

@@ -142,6 +142,12 @@ export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): 
     // Role is a tie-breaker only. A testID that now matches two nodes of
     // different roles is still ambiguous, and the substrate refuses on the count.
     const narrowed = byTestId.filter((m) => m.node.role === recipe.role);
+    const named = narrowed.filter((m) =>
+      recipe.cut ? fitsCutRecipe(m.node, recipe) : eq(m.node.name, recipe.name ?? ""),
+    );
+    if (named.length) return named;
+    // Rows often share one id, so whatever is left under it may be another row.
+    if (recipe.sharedId) return [];
     return narrowed.length === 1 ? narrowed : byTestId;
   }
   // Every element that shares the head comes back, and the substrate refuses on

@@ -117,7 +117,10 @@ export function registerReadObserveNetworkTools(host: ToolHost): void {
           .max(500)
           .optional()
           .describe("Most recent N frames to return (default 50, max 500)."),
-        urlPattern: z.string().optional().describe("Substring filter on the frame's endpoint URL."),
+        urlPattern: z
+          .string()
+          .optional()
+          .describe("Substring filter on the frame's endpoint URL, as returned (redacted)."),
         ...SESSION_ARG,
       },
     },

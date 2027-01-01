@@ -602,16 +602,26 @@ require_curl() {
   command -v curl >/dev/null 2>&1
 }
 
+curl_tls_flag() {
+  if curl --help tls 2>/dev/null | grep -q -- '--tlsv1\.3' \
+    || curl --help all 2>/dev/null | grep -q -- '--tlsv1\.3'; then
+    printf '%s\n' '--tlsv1.3'
+  else
+    printf '%s\n' '--tlsv1.2'
+  fi
+}
+
 download_file() {
   _dl_url="$1"
   _dl_dest="$2"
   _dl_name="$3"
   _dl_err="${TMP_DIR}/dl.err"
   : >"$_dl_err"
+  _dl_tls="$(curl_tls_flag)"
 
   _dl_eff=""
   if ! _dl_eff=$(
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    curl --proto '=https' --proto-redir '=https' "$_dl_tls" \
       --fail --silent --show-error --location \
       --connect-timeout 15 --max-time 300 \
       --output "$_dl_dest" --write-out '%{url_effective}' \

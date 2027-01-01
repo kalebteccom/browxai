@@ -207,7 +207,12 @@ export async function audit({ theme, phone, scenario, tapMin, linkMin, tol }) {
       if (s.backdropFilter && s.backdropFilter !== "none")
         bad.push(`backdrop-filter ${s.backdropFilter}`);
       if (/blur\(/.test(s.filter)) bad.push(`filter ${s.filter}`);
-      if (el.matches(ownSel) && s.boxShadow !== "none") bad.push(`box-shadow ${s.boxShadow}`);
+      // A 1px inset ring with no offset or blur is a flat edge, the same as a border.
+      // Four lengths means one shadow, so a drop shadow listed beside it still counts.
+      const flatEdge =
+        s.boxShadow.endsWith(" 0px 0px 0px 1px inset") && s.boxShadow.match(/\dpx/g).length === 4;
+      if (el.matches(ownSel) && s.boxShadow !== "none" && !flatEdge)
+        bad.push(`box-shadow ${s.boxShadow}`);
       if (bad.length)
         out.push({ check: "decoration", sel: where, detail: bad.join("; "), lv: "should" });
       const props = s.transitionProperty.split(",").map((x) => x.trim());

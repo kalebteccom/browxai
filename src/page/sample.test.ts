@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   sampleMetric,
   summariseSeries,
@@ -10,6 +10,19 @@ const fakePage = {} as never;
 const fakeRefs = {} as never;
 
 describe("sampleMetric — bounded sampler", () => {
+  it("gives up when the page never finishes sampling", async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = { evaluate: () => new Promise(() => {}) } as never;
+      const run = sampleMetric(stalled, fakeRefs, { metric: "scrollTop", durationMs: 100 });
+      const failed = expect(run).rejects.toThrow(/sample/);
+      await vi.advanceTimersByTimeAsync(5_100);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects bbox* metrics when there is no target (meaningless for window)", async () => {
     for (const m of ["bboxX", "bboxY", "bboxWidth", "bboxHeight"] as const) {
       await expect(

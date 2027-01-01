@@ -71,7 +71,8 @@ export function addPackage(prefix: string, name: string, version: string): void 
 
 /** A fake `Runner` for npm: `install` lays out `node_modules/browxai` at the
  *  requested version (or at `installs` as given, to fake a lying registry), and
- *  `node_modules/playwright-core` at `playwright` when given. `audit signatures`
+ *  `node_modules/playwright-core` at `playwright` when given, and writes the
+ *  `package-lock.json` npm would unless `lockfile` is false. `audit signatures`
  *  answers `audit`, and `<node> --version` prints `nodeVersion` when given.
  *  Every call is recorded. */
 export function fakeNpm(
@@ -82,6 +83,7 @@ export function fakeNpm(
     cliBody?: string;
     playwright?: string;
     nodeVersion?: string;
+    lockfile?: boolean;
   } = {},
 ): Runner & { calls: Array<{ file: string; args: string[] }> } {
   const calls: Array<{ file: string; args: string[] }> = [];
@@ -107,6 +109,13 @@ export function fakeNpm(
       writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "browxai", version }));
       writeFileSync(join(pkgDir, "dist", "cli.js"), opts.cliBody ?? "");
       if (opts.playwright) addPackage(prefix, "playwright-core", opts.playwright);
+      if (opts.lockfile !== false) {
+        const entry = { version, integrity: fakeIntegrity(version) };
+        writeFileSync(
+          join(prefix, "package-lock.json"),
+          JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/browxai": entry } }),
+        );
+      }
       return Promise.resolve({ status: 0, stdout: "", stderr: "" });
     }
     if (args.includes("audit")) {

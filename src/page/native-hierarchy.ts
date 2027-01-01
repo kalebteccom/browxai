@@ -304,6 +304,9 @@ export interface NativeRefRecipe {
   /** Set on a recipe rebuilt from a registry record a size cap cut: `name` is
    *  then the head of the element's name, and a long test id is missing. */
   cut?: true;
+  /** Set when other nodes carried the same test id when the ref was minted, so
+   *  the id alone does not say which element was meant. */
+  sharedId?: true;
   /** True when the underlying UiAutomator node carries `password="true"`. */
   password?: boolean;
 }
@@ -360,12 +363,15 @@ export function composeNativeTree(
 ): NativeTree {
   const recipes = new Map<string, NativeRefRecipe>();
   const syntheticWrapper = roots.length !== 1;
+  const sharedIds = repeatedTestIds(roots);
   const build = (node: NativeNode, bctx: BuildNodeContext): A11yNode => {
     const { role, segment, parentPath, childrenAreWindowRoots } = bctx;
     const path = parentPath ? `${parentPath}/${segment}` : segment;
     const name = nameFor(node);
     const tid = testIdFor(node);
+    const shared = tid && sharedIds.has(tid.testId) ? { sharedId: true as const } : {};
     const recipe: NativeRefRecipe = {
+      ...shared,
       role,
       name,
       testId: tid?.testId,
@@ -383,6 +389,7 @@ export function composeNativeTree(
       source: "a11y",
       nativePath: path,
       frameId: opts.frameId,
+      ...shared,
     });
     recipes.set(ref, recipe);
     const childRoleOpts: RoleForOptions = {
@@ -418,6 +425,19 @@ export function composeNativeTree(
     }),
     recipes,
   };
+}
+
+/** The test ids more than one node carries. */
+function repeatedTestIds(roots: NativeNode[]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  const visit = (node: NativeNode): void => {
+    const id = testIdFor(node)?.testId;
+    if (id) (seen.has(id) ? repeated : seen).add(id);
+    node.children.forEach(visit);
+  };
+  roots.forEach(visit);
+  return repeated;
 }
 
 /** Copy the state flags and the rendered text off a native node onto the

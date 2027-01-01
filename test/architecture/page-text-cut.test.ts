@@ -303,16 +303,6 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     why: "an index cut: the authority",
   },
   {
-    file: "src/util/url-sanitizer.ts",
-    line: "body.slice(0, authEnd)",
-    why: "an index cut: the authority before path, query, or fragment in stripUnparseableUserinfo",
-  },
-  {
-    file: "src/util/url-sanitizer.ts",
-    line: "url.slice(0, bodyStart)",
-    why: "an index cut: the scheme prefix before userinfo@ in stripUnparseableUserinfo",
-  },
-  {
     file: "src/util/secret-forms.ts",
     line: "[...forms].slice(0, MAX_FORMS_PER_SECRET)",
     why: "an array of mask forms",

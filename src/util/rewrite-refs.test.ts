@@ -46,20 +46,23 @@ describe.each([
   });
 
   it("prefers the longer reference where two overlap", () => {
-    const html = `/abcdef/gh /abcd url(/abcd) "/abcd"`;
-    const out = rewriteHtml(html, [
-      { rawRef: "/abcd", replacement: "S" },
-      { rawRef: "cdef/gh", replacement: "L" },
+    const out = rewriteHtml(`url(/a b) "/a b"`, [
+      { rawRef: "/a b", replacement: "L" },
+      { rawRef: "/a b".slice(0, 2) + " ", replacement: "S" },
     ]);
-    expect(out).toBe(`/abL S url(S) "S"`);
+    expect(out).toBe(`url(L) "L"`);
   });
 
-  it("falls back to a shorter reference inside a longer one", () => {
-    const out = rewriteHtml(`x/img/a.png y/a.png`, [
-      { rawRef: "/a.png", replacement: "A" },
-      { rawRef: "/img/a.png", replacement: "B" },
-    ]);
-    expect(out).toBe(`xB yA`);
+  it("leaves a longer URL that only starts or ends with the reference", () => {
+    const html = `<a href="https://x.test/page/2"></a><a href="/r?u=https://x.test/page"></a>`;
+    expect(rewriteHtml(html, [{ rawRef: "https://x.test/page", replacement: "a" }])).toBe(html);
+  });
+
+  it("rewrites a reference at every kind of delimiter", () => {
+    const html = `"/a.png" '/a.png' url(/a.png) url(&quot;/a.png&quot;) "/a.png 1x,/a.png 2x"`;
+    expect(rewriteHtml(html, [{ rawRef: "/a.png", replacement: "A" }])).toBe(
+      `"A" 'A' url(A) url(&quot;A&quot;) "A 1x,A 2x"`,
+    );
   });
 
   it("matches a reference under 4 characters only between quotes", () => {
@@ -72,22 +75,16 @@ describe.each([
 
   it("rewrites a reference that ends inside a base64 payload", () => {
     const ref = "https://cdn.test/i;base64,AAAA";
-    const html = `<img src="${ref}/BBBB"><img src="${ref}">`;
-    expect(rewriteHtml(html, [{ rawRef: ref, replacement: "a.png" }])).toBe(
-      `<img src="a.png/BBBB"><img src="a.png">`,
-    );
+    const html = `<img src="${ref}">`;
+    expect(rewriteHtml(html, [{ rawRef: ref, replacement: "a.png" }])).toBe(`<img src="a.png">`);
   });
 
-  it("finds a free match that overlaps a claimed match of the same reference", () => {
-    const out = rewriteHtml(`zzz/a/a/a`, [
-      { rawRef: "zzz/a", replacement: "L" },
-      { rawRef: "/a/a", replacement: "S" },
+  it("rewrites a reference that outerHTML escaped", () => {
+    const out = rewriteHtml(`<img src="/i?a=1&amp;b=&quot;2&quot;"><img src="/s?x=<y>&amp;z">`, [
+      { rawRef: `/i?a=1&b="2"`, replacement: "one.png" },
+      { rawRef: "/s?x=<y>&z", replacement: "two.png" },
     ]);
-    expect(out).toBe(`LS`);
-  });
-
-  it("replaces a self-overlapping reference left to right", () => {
-    expect(rewriteHtml(`/a/a/a/a/a`, [{ rawRef: "/a/a", replacement: "S" }])).toBe(`SS/a`);
+    expect(out).toBe(`<img src="one.png"><img src="two.png">`);
   });
 
   it("uses the first replacement of a repeated reference", () => {
@@ -153,15 +150,14 @@ describe("rewriteHtml caps", () => {
     const longest = 1_000;
     const refs = Array.from({ length: longest - 3 }, (_, i) => ({
       rawRef: "a".repeat(i + 4),
-      replacement: i + 4 === longest ? "L" : "s",
+      replacement: "s",
     }));
     const html = "a".repeat(5_000_000);
     const warnings: string[] = [];
     const started = performance.now();
     const out = rewrite(html, refs, warnings);
     expect(performance.now() - started).toBeLessThan(5_000);
-    expect(out.startsWith("L")).toBe(true);
-    expect(out.endsWith("a".repeat(1_000_000))).toBe(true);
+    expect(out === html).toBe(true);
     expect(warnings).toEqual([expect.stringContaining(`stopped after ${MAX_HITS} matches`)]);
   });
 
@@ -196,7 +192,7 @@ describe("rewriteHtmlWithin", () => {
       { rawRef: "/img/a.png", replacement: "B".repeat(100) },
       { rawRef: "/a.png", replacement: "A" },
     ];
-    expect(rewriteHtmlWithin(`x/img/a.png y/a.png`, refs, 50, []).html).toBe(`x/img/a.png yA`);
+    expect(rewriteHtmlWithin(`"/img/a.png" "/a.png"`, refs, 50, []).html).toBe(`"/img/a.png" "A"`);
   });
 
   it("counts both quoted forms of a short reference against maxChars", () => {

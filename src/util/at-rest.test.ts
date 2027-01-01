@@ -442,9 +442,91 @@ describe.skipIf(process.platform === "win32")("key file checks (POSIX)", () => {
 });
 
 describe("key file checks (Windows)", () => {
-  it("skips the POSIX mode check on win32", () => {
+  const OWNER_SID = "S-1-5-21-1000-2000-3000-1001";
+  const OWNER_ACCOUNT = "HOST\\alice";
+
+  function winAclFor(fileAces: readonly string[], dirAces: readonly string[]): KeyFileDeps {
+    return {
+      platform: "win32",
+      windowsAcl: {
+        currentUserSid: OWNER_SID,
+        currentUserAccount: OWNER_ACCOUNT,
+        execTool: (_file, args) => {
+          const target = args[0] ?? "";
+          const aces = target === dir || target === realpathSync(dir) ? dirAces : fileAces;
+          return `${target} ${aces.join("\n    ")}\n\nSuccessfully processed 1 files; Failed processing 0 files\n`;
+        },
+      },
+    };
+  }
+
+  it("accepts a key file with a private NTFS ACL even when POSIX mode bits are wide", () => {
     const { path } = makeKey("k", 0o644);
-    expect(readAtRestKeyFile(path, { platform: "win32" }).id).toMatch(/^[0-9a-f]{16}$/);
+    const deps = winAclFor(
+      [`${OWNER_ACCOUNT}:(F)`, "NT AUTHORITY\\SYSTEM:(F)", "BUILTIN\\Administrators:(F)"],
+      [`${OWNER_ACCOUNT}:(OI)(CI)(F)`, "NT AUTHORITY\\SYSTEM:(OI)(CI)(F)"],
+    );
+    expect(readAtRestKeyFile(path, deps).id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("refuses a key file granting read or write access to another principal on NTFS", () => {
+    const { path } = makeKey("k", 0o600);
+    const readableByUsers = winAclFor(
+      [`${OWNER_ACCOUNT}:(F)`, "BUILTIN\\Users:(R)"],
+      [`${OWNER_ACCOUNT}:(OI)(CI)(F)`],
+    );
+    expect(errorOf(() => readAtRestKeyFile(path, readableByUsers)).message).toMatch(
+      /grants access to another principal on NTFS/,
+    );
+
+    const writableByEveryone = winAclFor(
+      [`${OWNER_ACCOUNT}:(F)`, "Everyone:(M)"],
+      [`${OWNER_ACCOUNT}:(OI)(CI)(F)`],
+    );
+    expect(errorOf(() => readAtRestKeyFile(path, writableByEveryone)).message).toMatch(
+      /grants access to another principal on NTFS/,
+    );
+  });
+
+  it("refuses a key directory granting write access to an untrusted principal on NTFS", () => {
+    const { path } = makeKey("k", 0o600);
+    const writableDir = winAclFor(
+      [`${OWNER_ACCOUNT}:(F)`],
+      [`${OWNER_ACCOUNT}:(OI)(CI)(F)`, "BUILTIN\\Users:(OI)(CI)(M)"],
+    );
+    expect(errorOf(() => readAtRestKeyFile(path, writableDir)).message).toMatch(
+      /windows-acl-unsafe-principal/,
+    );
+  });
+
+  it("fails closed on win32 when whoami.exe or icacls.exe fails", () => {
+    const { path } = makeKey("k", 0o600);
+    expect(
+      errorOf(() =>
+        readAtRestKeyFile(path, {
+          platform: "win32",
+          windowsAcl: {
+            execTool: () => {
+              throw new Error("ENOENT");
+            },
+          },
+        }),
+      ).message,
+    ).toMatch(/whoami\.exe failed/);
+
+    expect(
+      errorOf(() =>
+        readAtRestKeyFile(path, {
+          platform: "win32",
+          windowsAcl: {
+            currentUserSid: OWNER_SID,
+            execTool: () => {
+              throw new Error("icacls failed");
+            },
+          },
+        }),
+      ).message,
+    ).toMatch(/icacls\.exe failed/);
   });
 });
 

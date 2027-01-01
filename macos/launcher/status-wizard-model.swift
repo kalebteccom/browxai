@@ -175,6 +175,8 @@ struct AppWizardFacts: Equatable {
     var jsonClientDetections: [McpJsonDetection] = []
     /// Packaged launcher wrapper path inside Browxai.app, or nil when absent.
     var wrapperPath: String? = nil
+    /// False when this app is not in an Applications folder, so its path must not be copied out.
+    var launcherInstalled = true
     /// Current raw bytes of `daemon-settings.json` on disk (nil when absent), used to
     /// evaluate RFC 0023 S4's `evaluateSettingsBytesGate` for the `native-desktop` toggle.
     var currentSettingsData: Data? = nil
@@ -860,7 +862,7 @@ private func buildWizardTerminalSnippets(facts: AppWizardFacts, strings: AppStri
             ),
         ]
     }
-    guard let wrapper = facts.wrapperPath else { return [] }
+    guard facts.launcherInstalled, let wrapper = facts.wrapperPath else { return [] }
     return buildMcpSnippets(wrapperPath: wrapper).filter {
         $0.title == "Claude Code" || $0.title == "Codex (command)"
     }

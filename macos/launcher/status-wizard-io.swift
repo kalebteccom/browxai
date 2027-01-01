@@ -536,6 +536,13 @@ func readWizardEffectiveCapabilities(
     return wizardEffectiveCapabilities(from: files, home: home)
 }
 
+/// True when an entry's command is an absolute path with no file there. A bare command name, or an
+/// entry with no command, says nothing about a missing file.
+func configuredCommandIsGone(_ command: String?) -> Bool {
+    guard let command = command, command.hasPrefix("/") else { return false }
+    return !FileManager.default.fileExists(atPath: command)
+}
+
 /// Summarize connected, stale, and own-server MCP client IDs from live detections.
 func collectWizardClientFacts(
     cliDetections: [McpClientDetection],
@@ -553,8 +560,8 @@ func collectWizardClientFacts(
             connected.append(id)
         case .ownServer:
             ownServer.append(id)
-        case .differentPath(let configured):
-            if !FileManager.default.fileExists(atPath: configured) {
+        case .differentPath:
+            if configuredCommandIsGone(det.configuredCommand) {
                 stale.append(id)
             }
         case .notInstalled, .notConnected:
@@ -574,8 +581,8 @@ func collectWizardClientFacts(
             connected.append(id)
         case .ownServer:
             ownServer.append(id)
-        case .differentPath(let configured):
-            if !FileManager.default.fileExists(atPath: configured) {
+        case .differentPath:
+            if case .present(let command, _) = det.file, configuredCommandIsGone(command) {
                 stale.append(id)
             }
         case .notInstalled, .notConnected, .disabled, .unreadable:

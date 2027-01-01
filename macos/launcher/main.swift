@@ -444,27 +444,21 @@ func describe(_ status: SMAppService.Status) -> String {
 /// job launchd already knows, so it cannot register one.
 func kickstartAgent(label: String) -> Never {
     let target = "gui/\(getuid())/\(label)"
-    let launchctl = Process()
-    launchctl.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-    launchctl.arguments = ["kickstart", target]
-    let errors = Pipe()
-    launchctl.standardOutput = FileHandle.nullDevice
-    launchctl.standardError = errors
-    do {
-        try launchctl.run()
-    } catch {
-        fail("cannot run /bin/launchctl: \(error.localizedDescription)")
+    let res = runLaunchctl(arguments: ["kickstart", target], timeoutSec: 5.0)
+    if res.timedOut {
+        note("nothing was started: launchctl kickstart \(target) timed out")
+        exit(1)
     }
-    let said = errors.fileHandleForReading.readDataToEndOfFile()
-    launchctl.waitUntilExit()
-    if launchctl.terminationStatus == 0 {
+    if res.exitCode == -1 {
+        fail("cannot run /bin/launchctl: \(res.stderr)")
+    }
+    if res.exitCode == 0 {
         print("started: launchd was asked to start \(label)")
         exit(0)
     }
-    let detail = (String(data: said, encoding: .utf8) ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
     note(
-        "nothing was started: launchctl kickstart \(target) exited \(launchctl.terminationStatus)"
+        "nothing was started: launchctl kickstart \(target) exited \(res.exitCode)"
             + (detail.isEmpty ? "" : " (\(detail))"))
     exit(1)
 }

@@ -4,8 +4,8 @@
 //
 //   node scripts/keystone-shard.mjs <N> [--count C]
 //       One path per line (test/keystone/<file>): the files the map gives
-//       shard N, then each keystone file the map does not name whose sha1
-//       falls on N (sha1 of the path mod C), so a new file always runs in
+//       shard N, then each keystone file the map does not name whose sha256
+//       falls on N (sha256 of the path mod C), so a new file always runs in
 //       some shard before the map is regenerated. C must equal the number of
 //       shards in the map. Exit 1 with a message on a bad argument, a mapped
 //       file that is gone, or an empty list.
@@ -47,9 +47,9 @@ export function listKeystoneFiles(root = ROOT) {
   return out.sort();
 }
 
-/** The 1-based shard of a file the map does not name: sha1 of its repo path mod count. */
+/** The 1-based shard of a file the map does not name: sha256 of its repo path mod count. */
 export function fallbackShard(file, count) {
-  const hex = createHash("sha1").update(`${KEYSTONE_DIR}/${file}`).digest("hex");
+  const hex = createHash("sha256").update(`${KEYSTONE_DIR}/${file}`).digest("hex");
   return (Number.parseInt(hex.slice(0, 8), 16) % count) + 1;
 }
 

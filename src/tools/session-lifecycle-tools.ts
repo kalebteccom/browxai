@@ -50,7 +50,7 @@ export function registerSessionLifecycleTools(
       inputSchema: {
         session: z
           .string()
-          .refine(isValidProfileName, PROFILE_NAME_RULE)
+          .refine(isValidProfileName, `invalid-name: ${PROFILE_NAME_RULE}.`)
           .describe(
             'Session id to create (e.g. "agent-a", "user-2"). A plain name: letters, digits, `.`, `_`, `-`, starting with a letter or digit, at most 128 characters.',
           ),
@@ -76,11 +76,11 @@ export function registerSessionLifecycleTools(
           ])
           .optional()
           .describe(
-            'Browser engine for this session; omit to inherit the server default (`--engine`, `BROWX_ENGINE`, else chromium). One server can run sessions on different engines. `android` (Chrome on Android over adb, defaults to `attached`) and `electron` (a running desktop Electron app over its `--remote-debugging-port`) are attach-only and need the `byob-attach` capability (off by default). `firefox` and `webkit` refuse attach; `safari` has no `incognito` and no attach. `ios-app` and `android-app` are native app engines: they need the `native-device` capability (off by default) and have no `incognito`. `ios-app` reads BROWX_IOS_DEVICE, BROWX_IOS_APP_ID or BROWX_IOS_APP_PATH and needs a WebDriverAgent at BROWX_IOS_WDA_URL; `android-app` leases one adb device per session (BROWX_ANDROID_APP_SERIAL picks it when several are ready). `electron` refuses `navigate`, and the desktop attach lane usually detects it, so you rarely name it. `macos-app`, `windows-app` and `linux-app` drive a plain desktop app on this server\'s own OS: they need the `native-desktop` capability (off by default) and the app on BROWX_DESKTOP_APPS, refuse on another OS, and refuse in this release because no desktop helper ships yet. An unimplemented engine is refused with `code:"unknown-engine"` and the `implementedEngines` list.',
+            'Browser engine for this session; omit to inherit the server default (`--engine`, `BROWX_ENGINE`, else chromium). One server can run sessions on different engines. `android` (Chrome on Android over adb, defaults to `attached`) and `electron` (a running desktop Electron app over its `--remote-debugging-port`) are attach-only and need the `byob-attach` capability (off by default). `firefox` and `webkit` refuse attach; `safari` has no `incognito` and no attach. `ios-app` and `android-app` are native app engines: they need the `native-device` capability (off by default) and have no `incognito`. `ios-app` reads BROWX_IOS_DEVICE, BROWX_IOS_APP_ID or BROWX_IOS_APP_PATH and needs a WebDriverAgent at BROWX_IOS_WDA_URL; `android-app` leases one adb device per session (BROWX_ANDROID_APP_SERIAL picks it when several are ready). `electron` refuses `navigate`, and the desktop attach lane usually detects it, so you rarely name it. `macos-app`, `windows-app` and `linux-app` drive a plain desktop app on this server\'s own OS: they need the `native-desktop` capability (off by default) and the app on BROWX_DESKTOP_APPS, and refuse on another OS. On macOS the helper ships inside signed `Browxai.app`; Linux and Windows refuse until a signed helper release is pinned (or a local helper path is set for dev/CI). An unimplemented engine is refused with `code:"unknown-engine"` and the `implementedEngines` list.',
           ),
         profile: z
           .string()
-          .refine(isValidProfileName, PROFILE_NAME_RULE)
+          .refine(isValidProfileName, `invalid-name: ${PROFILE_NAME_RULE}.`)
           .optional()
           .describe(
             "`persistent` mode only: a named profile directory under <workspace>/profiles/, a plain name (letters, digits, `.`, `_`, `-`; start with a letter or digit; at most 128 characters). Default: the workspace's default profile (BROWX_DEFAULT_PROFILE when set, else <workspace>/profile), whatever the session id. One live session per profile: a second is refused with `profile-in-use`, so pass a distinct `profile` or use mode `incognito`.",
@@ -192,7 +192,9 @@ export function registerSessionLifecycleTools(
             urlFilter: z
               .string()
               .optional()
-              .describe("Optional glob/regex URL filter — only matching requests are stored."),
+              .describe(
+                "Optional URL glob (`**/api/**`), not a regex: only matching requests are stored.",
+              ),
           })
           .optional()
           .describe(
@@ -269,8 +271,7 @@ export function registerSessionLifecycleTools(
           storageState,
           authState,
           har,
-          hars,
-          harsFulfils,
+          ...(hars ? { hars, harsFulfils } : {}),
           recordVideo,
         });
         return lifecycleJson({

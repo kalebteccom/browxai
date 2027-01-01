@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -566,6 +567,22 @@ describe("browxai init --write-user-config", () => {
     expect(existsSync(join(dir, ".mcp.json"))).toBe(true);
   });
 
+  it("says why a config that changed after the diff was not written", async () => {
+    const file = join(home, ".cursor", "mcp.json");
+    const applyConfig = (): void => {
+      throw Object.assign(new Error(`${file} changed since it was read. Run this again.`), {
+        code: "client-config-changed",
+      });
+    };
+    const code = await runInit([dir, ...BASE, "--write-user-config", "cursor"], {
+      system: homeSystem(home),
+      applyConfig,
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(`${file} changed since it was read. Run this again.`);
+    expect(out).not.toContain("could not write");
+  });
+
   it("refuses plainly when the write hits a read-only file system", async () => {
     const file = join(home, ".cursor", "mcp.json");
     const applyConfig = (): void => {
@@ -1025,4 +1042,16 @@ describe("browxai init arguments", () => {
     expect(readFileSync(join(dir, ".mcp.json"), "utf8")).toBe("mine\n");
     expect(out).toContain("already exists, so it was left alone");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "leaves a .mcp.json link to a missing file alone and creates nothing through it",
+    async () => {
+      const elsewhere = join(dir, "elsewhere.json");
+      symlinkSync(elsewhere, join(dir, ".mcp.json"));
+      const args = [dir, "--test-attrs", "data-testid", "--no-smoke", "--no-write-user-config"];
+      expect(await runInit(args)).toBe(0);
+      expect(existsSync(elsewhere)).toBe(false);
+      expect(out).toContain("already exists, so it was left alone");
+    },
+  );
 });

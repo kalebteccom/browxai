@@ -212,6 +212,36 @@ describe("maskToolResponse", () => {
     expect(activeSecretRegistries(true, [{ secrets: empty }, { secrets: full }])).toEqual([full]);
     expect(activeSecretRegistries(false, [{ secrets: full }])).toEqual([]);
   });
+
+  it("redacts unregistered built-in secrets in tool responses (including JSON \\u00 escapes) while keeping <NAME> first", () => {
+    const fakeGh = ["ghp", "FakeGitHubToken0123456789abcdef"].join("_");
+    const fakeStripe = ["sk", "live", "FakeStripeKey0123456789abcdefgh"].join("_");
+    const r = new SecretRegistry();
+    r.register({ name: "STRIPE", value: fakeStripe });
+    const escapedGh = `gh\\u0070_${"FakeGitHubToken0123456789abcdef"}`;
+    const res: ToolResponse = {
+      content: [
+        { type: "text", text: `{"a":"${fakeStripe}","b":"${escapedGh}","c":"\\n${fakeGh}"}` },
+        { type: "text", text: `plain ${fakeGh}` },
+      ],
+    };
+    const out = maskToolResponse(res, [r]);
+    expect(JSON.parse((out.content[0] as { text: string }).text)).toEqual({
+      a: "<STRIPE>",
+      b: "[REDACTED:github-token]",
+      c: "\n[REDACTED:github-token]",
+    });
+    expect((out.content[1] as { text: string }).text).toBe("plain [REDACTED:github-token]");
+
+    // Even with no registered session secrets, built-in patterns are redacted.
+    const outNoReg = maskToolResponse(
+      { content: [{ type: "text", text: `{"b":"${escapedGh}"}` }] },
+      [],
+    );
+    expect(JSON.parse((outNoReg.content[0] as { text: string }).text)).toEqual({
+      b: "[REDACTED:github-token]",
+    });
+  });
 });
 
 describe("the stderr log masks registered secrets", () => {
@@ -490,6 +520,29 @@ describe("the stderr log masks registered secrets", () => {
     expect(maskLogText(maskLogText(upper, []), [])).toBe('{"url":"https://example.com/a?…"}');
   });
 
+  it("redacts JSON \\u00-escaped built-in prefixes and new built-in token families in maskLogText", () => {
+    const escapedGh = `gh\\u0070_${"FakeGitHubToken0123456789abcdef"}`;
+    const fakeSts = `ASIA${"IOSFODNN7EXAMPLE"}`;
+    const fakeGoogle = `AIza${"SyFakeGoogleApiKey0123456789abcdefg"}`;
+    const fakeStripe = `rk_live_${"FakeStripeRestrict0123456789abc"}`;
+    const fakeGitlab = `glpat-${"FakeGitLabToken_0123456789"}`;
+    const fakeNpm = `npm_${"FakeNpmToken0123456789abcdefghijklmn"}`;
+    const fakePem = "-----BEGIN PRIVATE KEY-----\\nMIIEowIBAAKCAQEA\\n-----END PRIVATE KEY-----";
+
+    const jsonLine = `log {"gh":"${escapedGh}","sts":"${fakeSts}","g":"${fakeGoogle}","s":"${fakeStripe}","gl":"${fakeGitlab}","n":"${fakeNpm}","p":"${fakePem}"}`;
+    const masked = maskLogText(jsonLine, []);
+    expect(JSON.parse(masked.slice(4))).toEqual({
+      gh: "[REDACTED:github-token]",
+      sts: "[REDACTED:aws-key]",
+      g: "[REDACTED:google-api-key]",
+      s: "[REDACTED:stripe-key]",
+      gl: "[REDACTED:gitlab-token]",
+      n: "[REDACTED:npm-token]",
+      p: "[REDACTED:private-key]",
+    });
+    expect(maskLogText(masked, [])).toBe(masked);
+  });
+
   it("is idempotent across URL, built-in token, and JSON-tail secret masking", () => {
     const fakeAnthropic = ["sk", "ant", "a".repeat(24)].join("-");
     const fakeGh = ["ghp", "b".repeat(24)].join("_");
@@ -536,5 +589,20 @@ describe("maskedToolError fails closed", () => {
     expect(res.isError).toBe(true);
     expect(res.content).toEqual([{ type: "text", text: TOOL_ERROR_MASK_FAILED }]);
     expect(JSON.stringify(res)).not.toContain("hunter2");
+  });
+
+  it("unconditionally sanitizes URLs and redacts built-in secrets even with no registries", () => {
+    const fakeGh = ["ghp", "FakeGitHubToken0123456789abcdef"].join("_");
+    const err = new Error(
+      `connect postgres://${["admin", "p)ss"].join(":")}@db.example.com:5432/app?ssl=1 failed: ${fakeGh}`,
+    );
+    const res = maskedToolError(err, []);
+    expect(res.isError).toBe(true);
+    expect(res.content).toEqual([
+      {
+        type: "text",
+        text: "connect postgres://db.example.com:5432/app?… failed: [REDACTED:github-token]",
+      },
+    ]);
   });
 });

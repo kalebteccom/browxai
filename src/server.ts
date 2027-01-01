@@ -58,7 +58,7 @@ import { registerSessionPolicyTools } from "./tools/session-policy-tools.js";
 import { registerSessionProfileTools } from "./tools/session-profile-tools.js";
 import { registerDeviceEmulationTools } from "./tools/device-emulation-tools.js";
 import { registerLiveEmulationTools } from "./tools/live-emulation-tools.js";
-import { registerConfigApprovalTools } from "./tools/config-approval-tools.js";
+import { embedderConfig, registerConfigApprovalTools } from "./tools/config-approval-tools.js";
 import { registerSecretsCaptchaTools } from "./tools/secrets-captcha-tools.js";
 import { registerInputTools } from "./tools/input-tools.js";
 import { registerExtensionsBatchTools } from "./tools/extensions-batch-tools.js";
@@ -133,7 +133,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // Validate (and create 0700) BROWX_DEFAULT_PROFILE up front, so a bad value
   // fails the start instead of the first browser call.
   if (process.env.BROWX_DEFAULT_PROFILE?.trim()) workspace.defaultProfile();
-  const configStore = new ConfigStore(workspace.root);
+  const configStore = new ConfigStore(workspace.root, process.env, embedderConfig(opts.config));
   const resolvedConfig = configStore.resolve();
   const cfgEnv = resolvedToEnv(resolvedConfig);
   const config = resolveConfig(cfgEnv);

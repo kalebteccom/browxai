@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempRuntime, type TempRuntime } from "./__fixtures__/runtime-tree.js";
 import { appendJournal, readJournal } from "./runtime-journal.js";
-import { acquireLock, LOCK_MAX_AGE_MS } from "./runtime-lock.js";
+import { acquireLock, LOCK_MAX_AGE_MS, pidAlive } from "./runtime-lock.js";
 
 let rt: TempRuntime | undefined;
 afterEach(() => {
@@ -65,6 +65,13 @@ describe("the lock", () => {
     writeFileSync(rt.paths.lock, JSON.stringify({ pid: 2, startedAt: iso(NOW) }));
     if (first.ok) first.release();
     expect(existsSync(rt.paths.lock)).toBe(true);
+  });
+
+  it("pidAlive returns false for non-positive or non-integer pids", () => {
+    for (const bad of [0, -1, -42, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+      expect(pidAlive(bad)).toBe(false);
+    }
+    expect(pidAlive(process.pid)).toBe(true);
   });
 });
 

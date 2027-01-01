@@ -74,6 +74,8 @@ enum McpJsonEditError: Error, Equatable {
     case rootNotObject
     case serversNotObject
     case missingLauncher
+    /// An add found a `browxai` entry that runs something else.
+    case entryExists
 }
 
 /// Edit the config text for one operation. `existing == nil` means the file does not exist.
@@ -112,6 +114,8 @@ func transformMcpJsonConfig(
         {
             return .success(nil)
         }
+        // The add confirmation does not say that anything is replaced.
+        if operation == .add, servers[mcpServerName] != nil { return .failure(.entryExists) }
         servers[mcpServerName] = ["command": wrapper, "args": mcpBridgeArguments] as [String: Any]
     }
     root["mcpServers"] = servers
@@ -195,12 +199,15 @@ func parseMcpJsonDetection(_ data: Data) -> McpJsonFileState {
     {
         return .disabled(configuredCommand: command)
     }
-    return .present(configuredCommand: command, configuredArgs: jsonConfiguredArgs(fromJSON: data))
+    return .present(configuredCommand: jsonConfiguredEntry(fromJSON: data), configuredArgs: jsonConfiguredArgs(fromJSON: data))
 }
 
 // MARK: - Confirmation and result text
 
-func mcpJsonConfirmationText(client: McpJsonClient, operation: McpOperation) -> (title: String, body: String) {
+/// `wrapperPath` is the launcher an add or update writes, shown so the person sees what the client will run.
+func mcpJsonConfirmationText(
+    client: McpJsonClient, operation: McpOperation, wrapperPath: String?
+) -> (title: String, body: String) {
     let title: String
     let action: String
     switch operation {
@@ -220,6 +227,10 @@ func mcpJsonConfirmationText(client: McpJsonClient, operation: McpOperation) -> 
     if operation == .update {
         body += " Any custom args or env on the existing browxai entry are replaced; the backup keeps the previous copy."
     }
+    if operation != .remove, let wrapper = wrapperPath {
+        let line = mcpCommandLines(binaryPath: wrapper, steps: [mcpBridgeArguments]).joined(separator: "\n")
+        body += "\n\n\(client.title) will run:\n\n\(line)"
+    }
     body += mcpBridgeSentence(clientTitle: client.title, operation: operation)
     return (title, body)
 }
@@ -234,6 +245,8 @@ func mcpJsonEditErrorMessage(_ error: McpJsonEditError, client: McpJsonClient) -
         return "\(client.title)'s mcpServers is not an object, so the file was left alone. Use the manual setup below."
     case .missingLauncher:
         return "This build has no packaged launcher to connect. Use the manual setup below."
+    case .entryExists:
+        return "\(client.title) already has a different Browxai entry, so it was left alone. Use Update to replace it."
     }
 }
 

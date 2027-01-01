@@ -120,6 +120,34 @@ describe("SessionRegistry", () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses a spec while the same id is being created", async () => {
+    let resolve!: (e: SessionEntry) => void;
+    const factory = vi.fn(
+      () =>
+        new Promise<SessionEntry>((r) => {
+          resolve = r;
+        }),
+    );
+    const reg = new SessionRegistry(factory, async () => undefined);
+    const first = reg.get("x");
+    const second = reg.get("x", { mode: "incognito" });
+    second.catch(() => undefined);
+    resolve(fakeEntry("x"));
+    await expect(second).rejects.toThrow(/^session-opening: /);
+    expect((await first).id).toBe("x");
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("a spec with no option set shares the creation in flight", async () => {
+    let resolve!: (e: SessionEntry) => void;
+    const factory = vi.fn(() => new Promise<SessionEntry>((r) => (resolve = r)));
+    const reg = new SessionRegistry(factory, async () => undefined);
+    const first = reg.get("x");
+    const second = reg.get("x", { mode: undefined, hars: undefined });
+    resolve(fakeEntry("x"));
+    expect(await second).toBe(await first);
+  });
+
   it("a failed creation does not poison the id — next get() retries", async () => {
     let attempt = 0;
     const factory = vi.fn(async (id: string) => {

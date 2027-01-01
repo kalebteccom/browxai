@@ -206,7 +206,7 @@ describe("NoopEventSubstrate and bundle factories", () => {
     } as unknown as SessionEntry);
     expect(pwEvents).toBeInstanceOf(PlaywrightEventSubstrate);
 
-    const safariEvents = safariSubstrateBundle({} as SubstrateDeps).events({
+    const safariEvents = safariSubstrateBundle({}).events({
       session: { engine: "safari", safari: () => ({}) },
     } as unknown as SessionEntry);
     expect(safariEvents).toBeInstanceOf(SafariEventSubstrate);

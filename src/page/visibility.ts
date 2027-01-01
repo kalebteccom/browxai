@@ -54,6 +54,22 @@ export interface VisibilityResult {
   note?: string;
 }
 
+/** The scratch tab opened for each driven page, closed once it is foregrounded
+ *  again so none is left behind, notably in an attached browser. */
+const openedScratch = new WeakMap<Page, Page>();
+
+async function closeScratch(driven: Page): Promise<void> {
+  const scratch = openedScratch.get(driven);
+  if (!scratch) return;
+  openedScratch.delete(driven);
+  try {
+    // Someone may have taken the blank tab for their own use since.
+    if (scratch.url() === SCRATCH_URL) await scratch.close();
+  } catch {
+    /* already gone */
+  }
+}
+
 /** Reuse-or-create a blank scratch page for this context (used to actually
  *  background the driven page by taking front focus away from it). */
 async function scratchPage(context: BrowserContext, driven: Page): Promise<Page | null> {
@@ -62,6 +78,7 @@ async function scratchPage(context: BrowserContext, driven: Page): Promise<Page 
     if (existing) return existing;
     const p = await context.newPage();
     await p.goto(SCRATCH_URL).catch(() => undefined);
+    openedScratch.set(driven, p);
     return p;
   } catch {
     return null;
@@ -84,6 +101,7 @@ export async function setTabVisibility(
   if (state === "foreground") {
     await page.evaluate(SHOW).catch(() => undefined);
     await page.bringToFront().catch(() => undefined);
+    await closeScratch(page);
     return { ok: true, state, realBackgrounding: false };
   }
 
@@ -100,6 +118,7 @@ export async function setTabVisibility(
     await new Promise((r) => setTimeout(r, holdMs));
     await page.evaluate(SHOW).catch(() => undefined);
     await page.bringToFront().catch(() => undefined);
+    await closeScratch(page);
     return {
       ok: true,
       state: "foreground",

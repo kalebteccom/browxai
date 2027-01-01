@@ -2,7 +2,8 @@
 // on Android and `xcrun simctl io ... recordVideo` on iOS Simulator).
 //
 // Never invokes a shell (fixed argv handed to `spawn`). `stop()` is idempotent,
-// sends SIGINT first so MP4 containers flush their moov atom cleanly, then
+// interrupts the recorder first so MP4 containers flush their moov atom cleanly
+// (on Android the on-device `screenrecord`, elsewhere the child itself), then
 // escalates to SIGTERM and SIGKILL on unref'd timers so no orphaned recorder
 // outlives `stop_video` or `close_session`.
 
@@ -48,8 +49,8 @@ function parseAndroidScreenrecord(
 /**
  * Wrap `adb [-s serial] shell screenrecord ...` so the on-device shell echoes
  * the specific `screenrecord` PID (`screenrecord ... & echo $!; wait $!`).
- * Used on Windows where `child.kill("SIGINT")` cannot deliver SIGINT to the
- * on-device recorder, avoiding broad `pkill -INT screenrecord`.
+ * Signalling the local `adb` does not reach the on-device recorder in time for it
+ * to finish the file, and a broad `pkill -INT screenrecord` would hit others.
  */
 export function wrapAndroidScreenrecordLaunchArgs(
   command: string,
@@ -86,8 +87,7 @@ export function spawnNativeVideoProcess(
   const spawnFn = opts.spawn ?? spawn;
   const executable = hostToolCommand(command, { platform });
 
-  const wrappedArgs =
-    platform === "win32" ? wrapAndroidScreenrecordLaunchArgs(command, args) : undefined;
+  const wrappedArgs = wrapAndroidScreenrecordLaunchArgs(command, args);
   const captureRemotePid = wrappedArgs !== undefined;
   const spawnArgs = wrappedArgs ?? [...args];
 
@@ -123,8 +123,6 @@ export function spawnNativeVideoProcess(
     const remoteStop = androidScreenrecordStopArgs(command, args, pid);
     if (!remoteStop) return;
     remoteStopSent = true;
-    // On Windows, `child.kill("SIGINT")` terminates local `adb.exe` via
-    // TerminateProcess without delivering SIGINT to on-device screenrecord.
     // Signal ONLY this recording's captured PID so other sessions stay untouched.
     try {
       const killer = spawnFn(executable, remoteStop, {

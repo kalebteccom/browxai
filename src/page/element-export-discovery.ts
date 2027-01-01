@@ -16,6 +16,8 @@ export interface DiscoveredResource {
   url: string;
   kind: "image" | "font" | "script" | "stylesheet" | "media" | "other";
   rawRef: string;
+  /** Named only by a style sheet, so the HTML is never rewritten for it. */
+  cssOnly?: boolean;
 }
 
 export interface SubtreeDiscovery {
@@ -23,6 +25,11 @@ export interface SubtreeDiscovery {
   html: string;
   /** Concatenated CSS — page-level stylesheets + inline <style> contents. */
   css: string;
+  /** The same CSS sheet by sheet, each with what its relative URLs resolve
+   *  against. Used instead of `css` when present. */
+  sheets?: Array<{ css: string; baseUrl: string }>;
+  /** `document.baseURI`, for the subtree's own `<style>` blocks. */
+  baseUri?: string;
   /** Stylesheets unreadable due to cross-origin `cssRules` restrictions. */
   unreadableStylesheets: number;
   resources: DiscoveredResource[];
@@ -74,7 +81,8 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
   const resources: DiscoveredResource[] = [];
   const seen = Object.create(null) as Record<string, true>;
   function push(raw: string | null | undefined, kind: DiscoveredResource["kind"]): void {
-    if (!raw) return;
+    // A fragment alone (`<use href="#icon">`) points into this document.
+    if (!raw || raw.charAt(0) === "#") return;
     const a = abs(raw);
     if (!a) return;
     if (!/^https?:|^ftp:|^file:/i.test(a)) return;
@@ -92,6 +100,7 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
   function linkRelKind(rel: string, asAttr: string): DiscoveredResource["kind"] {
     if (rel.indexOf("stylesheet") !== -1) return "stylesheet";
     if (rel.indexOf("icon") !== -1) return "image";
+    if (rel.indexOf("modulepreload") !== -1) return "script";
     if (asAttr === "font") return "font";
     if (asAttr === "script") return "script";
     if (asAttr === "image") return "image";
@@ -102,7 +111,10 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
     if (tag === "link") {
       const rel = (n.getAttribute("rel") || "").toLowerCase();
       const asAttr = (n.getAttribute("as") || "").toLowerCase();
-      push(href, linkRelKind(rel, asAttr));
+      // Other relations (canonical, alternate, next) name pages, not files.
+      if (/(^|\s)(stylesheet|preload|prefetch|modulepreload|manifest|\S*icon)(\s|$)/.test(rel)) {
+        push(href, linkRelKind(rel, asAttr));
+      }
     } else if (tag === "image" || tag === "use") {
       push(href, "image");
     }
@@ -130,7 +142,7 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
     for (let i = 0; i < nodes.length && i < 5000; i++) scanNode(nodes[i]!);
   }
   scan(el);
-  const cssParts: string[] = [];
+  const cssParts: Array<{ css: string; baseUrl: string }> = [];
   let unreadable = 0;
   try {
     const sheets = document.styleSheets;
@@ -145,7 +157,7 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
         for (let ri = 0; ri < rules.length; ri++) {
           part += rules[ri]!.cssText + "\n";
         }
-        cssParts.push(part);
+        cssParts.push({ css: part, baseUrl: sheets[si]!.href || document.baseURI });
       } catch {
         unreadable++;
       }
@@ -155,7 +167,9 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
   }
   return {
     html: el.outerHTML || "",
-    css: cssParts.join("\n"),
+    css: "",
+    sheets: cssParts,
+    baseUri: document.baseURI,
     unreadableStylesheets: unreadable,
     resources,
   };

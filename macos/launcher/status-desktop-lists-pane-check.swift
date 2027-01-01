@@ -957,8 +957,8 @@ extension StatusModelCheck {
         }
         let withTreeSettings = DaemonSettings(
             version: daemonSettingsVersionV2,
-            desktopAlwaysAllow: baseSettings.desktopAlwaysAllow,
             axTreeApps: [arcId],
+            desktopAlwaysAllow: baseSettings.desktopAlwaysAllow,
             settings: ["desktop.axEnhancedApps": .stringList([arcId])])
         guard let treeBytes = sealedData(withTreeSettings) else {
             check(false, "ax-tree: tree fixture encodes")
@@ -982,13 +982,12 @@ extension StatusModelCheck {
             liveChannelConnected: true, helper: .notRunning, axTreeSwitchEnabled: false)
         let alreadyOnRows = buildDesktopListsPane(prefOffAlreadyOn, strings: .englishFallback).allowRows
         let arcOnRow = alreadyOnRows.first { $0.bundleId == arcId }
+        let arcToggle = arcOnRow?.axTreeToggle
+        let arcToggleOn = arcToggle?.isOn == true && arcToggle?.enabled == true && arcToggle?.attention == false
+        let arcToggleAction = arcToggle?.action == .capabilitySetting(.setAxTreeApp(arcId, on: false))
+        let arcToggleDetail = arcToggle?.detail == "AI agents can read web pages shown inside Arc."
         check(
-            arcOnRow?.axTree == true
-                && arcOnRow?.axTreeToggle?.isOn == true
-                && arcOnRow?.axTreeToggle?.enabled == true
-                && arcOnRow?.axTreeToggle?.action == .capabilitySetting(.setAxTreeApp(arcId, on: false))
-                && arcOnRow?.axTreeToggle?.detail == "AI agents can read web pages shown inside Arc."
-                && arcOnRow?.axTreeToggle?.attention == false,
+            arcOnRow?.axTree == true && arcToggleOn && arcToggleAction && arcToggleDetail,
             "ax-tree: already-on entry stays visible and enabled to turn off even when pref off and helper stopped")
         check(
             alreadyOnRows.first { $0.bundleId == envId }?.axTreeToggle == nil

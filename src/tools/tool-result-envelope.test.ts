@@ -779,6 +779,19 @@ describe("determinism tools", () => {
     expect(body.ok).toBe(false);
     expect(body.error).toBe(NO_PAGE);
   });
+
+  it("poll_eval refuses a value over the eval result cap", async () => {
+    const big = "x".repeat(5 * 1024 * 1024);
+    const session = {
+      engine: "chromium",
+      playwright: () => ({ page: { evaluate: async () => big }, context: {} }),
+    };
+    const h = handlersOf(registerDeepDeterminismTools, { ...noBrowser, session });
+    const body = bare(await h.poll_eval!({ expr: "window.big" }));
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(/^poll_eval: /);
+    expect(body).not.toHaveProperty("value");
+  });
 });
 
 describe("extension tools", () => {
@@ -791,7 +804,7 @@ describe("extension tools", () => {
   ])("%s refuses an incognito session with an estimate", async (tool) => {
     const h = handlersOf(registerExtensionsTools, noBrowser, {
       startOptions: {},
-      resolvedConfig: { headless: false },
+      configStore: { resolve: () => ({ headless: false }) },
     });
     const body = estimated(await h[tool]!({ id: "x", path: "ext" }));
     expect(Object.keys(body)).toEqual(["ok", "error", "hint"]);

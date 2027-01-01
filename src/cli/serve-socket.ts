@@ -200,6 +200,7 @@ export function acceptsConnection(path: string, opts: ProbeSocketOptions = {}): 
 export async function removeStaleSocket(
   path: string,
   holderOf: (path: string) => Promise<number | undefined> = socketHolder,
+  opts: { readonly uid?: number | undefined } = {},
 ): Promise<boolean> {
   const stat = lstatOrUndefined(path);
   if (!stat) return false;
@@ -207,6 +208,14 @@ export async function removeStaleSocket(
     throw new SocketPathError(
       `browxai serve: ${path} already exists and is not a socket, so it was left alone. ` +
         "Pass a different --socket path, or remove it yourself.",
+    );
+  }
+  const myUid =
+    "uid" in opts ? opts.uid : typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (myUid !== undefined && stat.uid !== myUid) {
+    throw new SocketPathError(
+      `browxai serve: ${path} is owned by another user (uid ${stat.uid}), so it was left alone. ` +
+        "Pass a different --socket path.",
     );
   }
   const live = await acceptsConnection(path);

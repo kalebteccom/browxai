@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   mkdirSync,
   mkdtempSync,
@@ -15,6 +15,7 @@ import type { CDPSession, Page } from "playwright-core";
 import {
   type AssetExportArgs,
   assetExport,
+  fetchCappedInPage,
   compileUrlPattern,
   filenameFromUrl,
   matchesFilter,
@@ -259,7 +260,7 @@ function stubPageWith(
   ) => { ok: true; base64: string; mimeType?: string } | { ok: false; error: string },
 ): Page {
   return {
-    evaluate: vi.fn(async (_fn: unknown, url: string) => per(url)),
+    evaluate: vi.fn(async (_fn: unknown, arg: { url: string }) => per(arg.url)),
   } as unknown as Page;
 }
 
@@ -880,5 +881,42 @@ describe("assetExport integration", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("fetchCappedInPage", () => {
+  afterEach(() => void vi.unstubAllGlobals());
+
+  const endless = (cancel: () => void): Response =>
+    new Response(
+      new ReadableStream({
+        pull: (c) => c.enqueue(new Uint8Array(1024)),
+        cancel,
+      }),
+    );
+
+  it("stops reading an endless body at the cap", async () => {
+    const cancel = vi.fn();
+    vi.stubGlobal("fetch", async () => endless(cancel));
+    const r = await fetchCappedInPage({ url: "https://x.test/a", maxBytes: 4096 });
+    expect(r).toEqual({ ok: false, error: "body exceeds 4096 bytes" });
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("reads a response that has no body stream", async () => {
+    const bytes = new TextEncoder().encode("HELLO");
+    vi.stubGlobal("fetch", async () => ({
+      body: undefined,
+      headers: new Headers(),
+      arrayBuffer: async () => bytes.buffer,
+    }));
+    const r = await fetchCappedInPage({ url: "https://x.test/a", maxBytes: 4096 });
+    expect(r).toMatchObject({ ok: true, base64: Buffer.from("HELLO").toString("base64") });
+  });
+
+  it("returns a body within the cap", async () => {
+    vi.stubGlobal("fetch", async () => new Response("HELLO"));
+    const r = await fetchCappedInPage({ url: "https://x.test/a", maxBytes: 4096 });
+    expect(r).toMatchObject({ ok: true, base64: Buffer.from("HELLO").toString("base64") });
   });
 });

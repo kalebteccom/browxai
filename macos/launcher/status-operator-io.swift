@@ -306,6 +306,7 @@ final class OperatorServer {
     private var readSource: DispatchSourceRead?
     private var outbox = Data()
     private var closeWhenFlushed = false
+    private var flushScheduled = false
     private var timer: DispatchSourceTimer?
     private static let maxOutbox = 1 << 20
 
@@ -490,7 +491,14 @@ final class OperatorServer {
             }
             if n < 0 && errno == EINTR { continue }
             if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-                queue.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in self?.flush() }
+                if !flushScheduled {
+                    flushScheduled = true
+                    queue.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+                        guard let self = self else { return }
+                        self.flushScheduled = false
+                        self.flush()
+                    }
+                }
                 return
             }
             peerGone()

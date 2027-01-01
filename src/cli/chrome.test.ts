@@ -269,7 +269,7 @@ describe("browxai chrome stop", () => {
     survivesTerm = true;
     expect(await runChrome(["stop"])).toBe(0);
     expect(signals).toContain("SIGKILL");
-  });
+  }, 20_000);
 
   it("checks the command line again and skips SIGKILL when the PID changed owner", async () => {
     proc.commandLine = chromeOn(join(root, "profiles", "work"));
@@ -279,7 +279,7 @@ describe("browxai chrome stop", () => {
     expect(signals).toContain("SIGTERM");
     expect(signals).not.toContain("SIGKILL");
     expect(err).toMatch(/not sending SIGKILL/);
-  });
+  }, 20_000);
 
   it("lets start replace a record whose pid another process now holds, sending no signal", async () => {
     proc.commandLine = "/usr/bin/vim notes.txt";
@@ -384,6 +384,21 @@ describe("unknownChromeArg", () => {
 
   it("does not judge a subcommand it does not know", () => {
     expect(unknownChromeArg("nope", ["--x"])).toBeUndefined();
+  });
+});
+
+describe("terminateChromeProcess (posix)", () => {
+  it("waits several seconds for a slow exit before it escalates", async () => {
+    let waited = 0;
+    const signals: string[] = [];
+    await terminateChromeProcess(4242, () => true, {
+      platform: "linux",
+      alive: () => waited < 3000,
+      kill: (_pid, signal) => void signals.push(signal),
+      sleep: async (ms) => void (waited += ms),
+    });
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(waited).toBe(3000);
   });
 });
 

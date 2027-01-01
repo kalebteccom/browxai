@@ -60,6 +60,10 @@ export interface FlowActionStep extends FlowStepFailurePolicyFields {
   action: FlowActionType;
   target?: string;
   value?: string;
+  /** `select` only, instead of `value`: taken as written, never split. */
+  values?: string[];
+  /** `chooseOption` only. Option text matches exactly unless this is `false`. */
+  exact?: boolean;
   annotation?: FlowAnnotation;
 }
 
@@ -219,6 +223,8 @@ const actionStepSchema = z
     action: z.enum(FLOW_ACTION_TYPES),
     target: z.string().min(1).optional(),
     value: z.string().optional(),
+    values: z.array(z.string()).optional(),
+    exact: z.boolean().optional(),
     annotation: annotationSchema.optional(),
     ...failurePolicySchemaFields,
   })

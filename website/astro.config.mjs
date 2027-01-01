@@ -1,18 +1,12 @@
 // @ts-check
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
-import { readFileSync } from "node:fs";
 import { unified } from "@astrojs/markdown-remark";
 import starlightLinksValidator from "starlight-links-validator";
 import rehypeCopyableCode from "./plugins/rehype-copyable-code.mjs";
 import rehypeStripAgentAsides from "./plugins/rehype-strip-agent-asides.mjs";
 import rehypeTableWrap from "./plugins/rehype-table-wrap.mjs";
 import { toolReferencePages } from "./scripts/tool-reference-pages.mjs";
-
-// The published version comes from the repo root package.json, so the
-// structured data never drifts from a release.
-const pkgUrl = new URL("../package.json", import.meta.url);
-const { version } = JSON.parse(readFileSync(pkgUrl, "utf8"));
 
 // The browxai documentation site, served at browxai.com.
 // Static Astro + Starlight. The published content lives in
@@ -104,28 +98,6 @@ export default defineConfig({
             content: "#fbfaff",
             media: "(prefers-color-scheme: light)",
           },
-        },
-        {
-          tag: "script",
-          attrs: { type: "application/ld+json" },
-          content: JSON.stringify({
-            "@context": "https://schema.org",
-            "@type": "SoftwareApplication",
-            name: "browxai",
-            description:
-              "browxai is an MCP server that lets an AI agent drive a web page or a native app with the same tools.",
-            softwareVersion: version,
-            applicationCategory: "DeveloperApplication",
-            operatingSystem: "Node.js (>=22)",
-            url: "https://browxai.com",
-            license: "https://opensource.org/licenses/MIT",
-            offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-            author: { "@type": "Organization", name: "Kalebtec", url: "https://kalebtec.com" },
-            sameAs: [
-              "https://github.com/kalebteccom/browxai",
-              "https://www.npmjs.com/package/browxai",
-            ],
-          }),
         },
         { tag: "link", attrs: { rel: "icon", href: "/favicon.ico", sizes: "any" } },
         {

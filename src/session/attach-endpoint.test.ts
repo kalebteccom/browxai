@@ -92,4 +92,25 @@ describe("acquireConnection", () => {
     expect(retry.browser).toBe(browser);
     await retry.release();
   });
+
+  it("evicts a rejected entry immediately even when multiple callers awaited it concurrently", async () => {
+    let rejectFirst!: (err: Error) => void;
+    const firstPromise = new Promise<Browser>((_res, rej) => {
+      rejectFirst = rej;
+    });
+    const { browser } = fakeBrowser();
+    const connect = vi.fn().mockReturnValueOnce(firstPromise).mockResolvedValueOnce(browser);
+
+    const p1 = acquireConnection("http://127.0.0.1:9406", connect);
+    const p2 = acquireConnection("http://127.0.0.1:9406", connect);
+    rejectFirst(new Error("ECONNREFUSED"));
+
+    await expect(p1).rejects.toThrow(/ECONNREFUSED/);
+    const retry = await acquireConnection("http://127.0.0.1:9406", connect);
+    await expect(p2).rejects.toThrow(/ECONNREFUSED/);
+
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(retry.browser).toBe(browser);
+    await retry.release();
+  });
 });

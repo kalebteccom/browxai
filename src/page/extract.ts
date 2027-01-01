@@ -168,7 +168,7 @@ async function resolveScope(
   if (opts.ref && opts.scope) {
     return failPrepared("invalid-schema", "exactly one of `ref` or `scope`", "both provided");
   }
-  const tree = (await substrate.compose(refs, opts.testAttributes)).tree;
+  const { tree } = await substrate.compose(refs, opts.testAttributes, { textCut: opts.textCut });
   if (!tree) {
     return {
       ok: false,

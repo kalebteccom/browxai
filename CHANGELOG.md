@@ -8,6 +8,8 @@ surface" covers.
 
 ## Unreleased
 
+**Upgrading on Windows.** `BROWX_AT_REST_KEY_FILE` and `BROWX_AT_REST_OLD_KEY_FILES` entries must be readable only by your account, Administrators and SYSTEM. The `icacls` command is in the [threat model](docs/threat-model.md), under "Saved logins can be encrypted at rest".
+
 ### Added
 
 - `watch_start`, `watch_read` and `watch_stop` keep a DOM watch on a page between calls, for chats and live dashboards. `watch_start` takes a CSS selector and the event kinds to record, `watch_read` returns the events after a cursor and can wait up to 30 s for the next one, and `watch_stop` ends one watch or all of them. A watch survives navigation within its starting origin. They need the `read` capability and a Chromium engine.
@@ -17,6 +19,10 @@ surface" covers.
 - The pin in `plugins-lock.json` covers every file of the installed plugin and records its format in `pinVersion`. A pin from an older browxai is checked the way it was written. When it matches, the next server start or `browxai plugin sync` rewrites it and keeps the plugin's source, integrity and trust tier, with nothing to accept. After a downgrade, the older browxai reads the new pin as a mismatch and needs `browxai plugin sync --accept-changed`.
 - A plugin whose changed contents were accepted with `--accept-changed` has no registry integrity and no `kalebtec` tier. Remove it and install it again to get both back.
 - An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
+- On Windows, at-rest key files and their directories are checked by NTFS ACL, as file modes are on macOS and Linux.
+- Updated the header names and value formats that HAR files, replay recordings and tool results mask. The tool reference lists them under HAR record / replay.
+- `browxai runtime` reads the staged `package-lock.json` and the signature of the provenance attestation when it checks a version.
+- `linux-app`: the helper's socket directory is removed when the server process exits.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
 - `linux-app`: connecting to a D-Bus peer is limited to 10 s and each call to 5 s. An unanswered call ends the operation with a refusal, where the helper used to wait without limit.
@@ -25,6 +31,23 @@ surface" covers.
 - `onError: retry` sends an action or `eval_js` step again only when the failure shows that it stopped before reaching the page, such as a locator refusal or an element that was not found, disabled or covered. This holds for `browxai run` and for compiled runners.
 - An `assert` that reads the element fails when its `target` matches no element, in both `run` and compiled runners.
 - `browxai compile` refuses an `assert` that reads `actionResult` from a step whose result compiled code cannot reproduce.
+- An attached session puts its worker wrapper on its own tab only, not on popups. It handles downloads from its own tab and the popups opened from it, and a popup with no opener, or whose opener has closed, keeps its downloads to the browser.
+- An attached session lists and messages only the service workers on the origins of the frames in its own tab.
+- In an attached session `caches_get` waits for the `byob_action` approval, as the other storage reads do.
+- Action results show the value of a password field as bullets, unless the call itself sent that value or it is a registered secret, which shows as its alias. `verify_value` reads the field as before.
+- `copy` and `cut` chords on a focused password field leave the clipboard unchanged, as the browser does.
+- `ws_read` `urlPattern` matches the URL as returned, after redaction. A pattern with a query value or an id segment that shows as `:id` no longer matches.
+- `redaction.headers` in `start_recording` adds to the default dropped headers.
+- `doctor --fix` starts the macOS desktop helper only after the bundle and signature checks a session makes. An ad hoc signed helper is refused there too.
+- File pickers opened from a frame of another origin are denied, as the native pickers do.
+- A saved `headless`, `defaultDevice` or `defaultViewport` now reaches the next session that opens, and a saved `headless` outranks `BROWX_HEADLESS`, as the documented order says.
+- `get_config`, `set_config` and `reset_config` mark `allowedOrigins`, `blockedOrigins`, `confirmRequired` and `testAttributes` as pending a restart when the saved value differs from the one in force.
+- `open_session` with options is refused with `session-opening` while another call is still opening the same id.
+- `set_permission_policy` and `open_session` on an attached session leave the browser's own permission grants alone. The policy applies through the in-page wrappers, and the browser may still prompt.
+- The SDK's `stdio-child` transport passes the parent's `BROWX_*` variables to the server it starts; `env` still overrides them. The in-process transport applies its `config` option, within the environment's policy ceiling, and rejects an unknown key.
+- Exported Playwright specs read a recorded `<NAME>` alias from the environment variable `NAME`. `browxai compile` refuses a flow that types one, as it does for `secret` inputs.
+- `end_recording` leaves out of the flow draft, and names in `warnings`, a step a flow file cannot hold: an action with no flow form such as `scroll`, or a target inside an iframe or a `contextRef`.
+- `ios-app`: `click`, `fill` and `press` refuse an element whose centre is off screen. `scroll({ by })` drags the distance asked for.
 
 ### Fixed
 
@@ -33,6 +56,8 @@ surface" covers.
 - `macos-app`: a pointer move or scroll made while the helper holds a button posts the matching dragged event, which AppKit needs to track a drag. Not tried on a live Mac.
 - `BROWX_DESKTOP_QUIT_ON_CLOSE=1` works on macOS and Windows: closing a session asks the apps it started to quit. An app that was already running, has a second instance, is attached to another session or would need approval to quit stays open. A Windows Store app started by its app id stays open too.
 - Browxai.app keeps the saved desktop app allows when a settings change can't be written to disk, and the error says what changed. An app blocked by that change is also blocked in the running service while it is connected.
+- Browxai.app, MCP Clients: Connect and Update write only the launcher of an app in `/Applications` or `~/Applications`, and ask you to move the app otherwise. The copyable setup commands follow the same rule. The confirmation for Claude Desktop, Cursor and Antigravity shows the launcher, and nothing runs if the command changed after you confirmed it.
+- Browxai.app, MCP Clients: a `browxai` entry with no command, such as one with a `url`, shows as a different launcher and is replaced only by Update. A client tool that times out is no longer reported as having changed nothing.
 - The first `console_read` of an `ios-app` or `android-app` session waits longer for a slow log process to print, so it no longer comes back empty on a loaded host.
 - `browxai run` reads asserts and targeted `extract` steps from the same element it counted for a `role=x[name="Y"]` locator.
 - Compiled runners: `chooseOption` matches the option name exactly; predicates agree with `run` on numeric needles, `actionResult`, element `value` and the `matches` time limit.
@@ -52,10 +77,43 @@ surface" covers.
 - Cancelled confirmation waits return `human-cancelled` instead of hanging or timing out; `AbortSignal` is now threaded through confirm hooks, `holdAttached`, `navigate`, `checkLanding`, `go_back`, and `go_forward`.
 - On macOS, headed persistent launches of an installed Chromium channel outside CI drop `--use-mock-keychain`, preserving Keychain-encrypted cookies and Touch ID / iCloud Keychain passkeys. Ephemeral sessions, bundled Chromium, headless runs, Linux, and CI keep Playwright's default.
 - `browxai init` next-step notes (POSIX and Windows) state that actions on `browxai-attached` hold on `byob_action` by default until approved via `operator-channel`, `approve_actions` (with `self-approval`), or removing `byob_action` from `BROWX_CONFIRM_REQUIRED`.
+- `structure.newTabs` lists only the pages that opened during the action, also when two tabs show the same URL.
+- `sample` ends 5 s after its window when the page's timers or frames never fire, and `act_and_diff` captures run under the action timeout.
+- `poll_eval` refuses a result over the `eval_js` size limit, or one that is not JSON.
+- `idb_*` tools refuse a database that does not exist and no longer create it.
+- `tab_visibility` closes the blank tab it opened once the page is in front again.
+- `grant_permissions` keeps the last good list when a new one is refused.
+- `diagnostics_search` and `diagnostics_report` refuse a `since` that is not a timestamp.
+- An extension path that holds a comma is refused with the reason. Chromium loaded neither half of it.
+- `solve_captcha` requests are bounded in time and size.
+- `fill` and `press` on Safari refuse a secret alias, which was typed as text.
+- `browxai init` leaves a `.mcp.json` link to a missing file alone, and a client config that changed after its diff was shown is not overwritten.
+- `browxai doctor` warns on every loopback form of `BROWX_IOS_WDA_URL`, and a phone URL with credentials in it is refused.
+- One predicate spends at most about 250 ms matching, and a `matches` that was stopped or skipped never passes under `not`.
+- A replay recording holds at most one archive's worth of response bodies in memory and counts the rest in `dropped`.
+- Credential command output with non-ASCII text is decoded intact.
+- Network capture on Chromium lists each redirect hop, so a form post answered with a redirect is no longer missing from `network_read` and action results.
+- Recorded steps with different selectors no longer share one locator name. Recorded `select` values keep commas and empty values, through a new `values` list in flow steps, and `choose_option` keeps its `exact` setting. Exported locators act on the first match, as the recorded action did.
+- `press` with a registered `<NAME>` whose value is longer than one character types it.
+- `page_archive` and `element_export` rewrite URLs that hold `&`, leave links to other pages alone, work on pages with a `<base href>`, and save and relink the files that style sheets name.
+- An attached session keeps an idle session's tab unless it needs one, and applies its emulation settings to its own tab and the popups opened from it.
+- Sessions attached to one browser each answer permission, notification, file-picker and device requests for their own tab and its popups. A session that has closed no longer answers.
+- An `ask-human` answer to an open-file picker that names a workspace path gives the page the file's contents, under the same limits as `fs_picker_respond`.
+- `android-app`: rows that share a resource id are told apart by name; screen size follows rotation; `device_boot` finds the emulator under `ANDROID_HOME`; a permission grant applies the part of a group the app declares and lists the rest in `notApplied`; `stop_video` waits for the device to finish the file on macOS and Linux. Not tried on a device.
+- `browxai chrome stop` gives Chrome up to 5 s to exit before it is killed.
+- `browxai runtime` reports a Codex client table that it cannot read.
+- `start_har` and `open_session({ har })` describe `urlFilter` as a glob, which is what it always was.
 
 ### Security
 
 - `linux-app`: the tokens the helper gives desktop portal requests and sessions are random.
+- Origin allow and block rules apply to the URL inside `view-source:`, and egress rules check the landed URL on Safari.
+- `perf_audit` and `perf_insights` redact URLs. `plan` and `extract` mask page text before cutting it, and the `asset_export` manifest masks its URLs.
+- Diagnostics mask the secrets of every open session, and tokens in the recorded head of an `eval_js` expression. A Bitwarden parse error no longer quotes command output.
+- A scoped secret is not typed when the focused frame can't be reached.
+- `screenshot_on`, `screenshot_schedule`, `layout_thrash_trace` and native video files are owner-only on POSIX.
+- `asset_export` and the Android DevTools probe stop reading an oversized reply.
+- Capability list and secret masking fixes. A session keeps up to 32 values replaced by registering a secret name again, and refuses the next one.
 
 ## [0.37.0] - 2026-12-28
 

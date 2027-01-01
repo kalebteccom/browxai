@@ -46,7 +46,7 @@ interaction, the session model, or capabilities.
 browxai follows semver. The **stable surface** — tool names, documented
 input/output shapes, the `ActionResult` shape, the `eN` ref scheme, the
 default capability set — does not change in a `patch`; an additive change is a
-`minor`; a breaking change requires a `minor` bump plus a changelog entry and
+`minor`; a breaking change requires a `major` bump plus a changelog entry and
 a deprecation note.
 
 New, experimental, or higher-risk tools land **behind an off-by-default

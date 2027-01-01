@@ -246,6 +246,11 @@ function readLineJson(
           if (socket.destroyed) {
             return Promise.reject(new Error(`socket closed before reading id ${String(id)}`));
           }
+          if (waiters.has(id)) {
+            return Promise.reject(
+              new Error(`duplicate pending waiter for MCP response id ${String(id)}`),
+            );
+          }
           return new Promise((resolveRead, rejectRead) => {
             const readTimer = setTimeout(() => {
               waiters.delete(id);

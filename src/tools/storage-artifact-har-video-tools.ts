@@ -279,7 +279,9 @@ export function registerStorageArtifactHarVideoTools(
         urlFilter: z
           .string()
           .optional()
-          .describe("Optional glob/regex URL filter — only matching requests are stored."),
+          .describe(
+            "Optional URL glob (`**/api/**`), not a regex: only matching requests are stored.",
+          ),
         ...SESSION_ARG,
       },
     },

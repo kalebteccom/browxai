@@ -29,7 +29,8 @@ func readMcpConfigFile(path: String, home: String, maxBytes: Int = maxMcpConfigB
         else { return nil }
         target = resolved
     }
-    let fd = open(target, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    // O_NONBLOCK: a named pipe at this path must not hang the open; fstat refuses it below.
+    let fd = open(target, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     guard fd >= 0 else { return nil }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     var opened = stat()
@@ -154,12 +155,12 @@ func detectMcpClient(_ client: McpClient, home: String) -> McpClientDetection {
     switch client {
     case .claudeCode:
         let data = readMcpConfigFile(path: "\(home)/.claude.json", home: home)
-        command = data.flatMap { claudeConfiguredCommand(fromJSON: $0) }
+        command = data.flatMap { jsonConfiguredEntry(fromJSON: $0) }
         args = data.flatMap { jsonConfiguredArgs(fromJSON: $0) }
     case .codex:
         let text = readMcpConfigFile(path: "\(home)/.codex/config.toml", home: home)
             .flatMap { String(data: $0, encoding: .utf8) }
-        command = text.flatMap { codexConfiguredCommand(fromTOML: $0) }
+        command = text.flatMap { codexConfiguredEntry(fromTOML: $0) }
         args = text.flatMap { codexConfiguredArgs(fromTOML: $0) }
     }
     return McpClientDetection(
@@ -169,6 +170,55 @@ func detectMcpClient(_ client: McpClient, home: String) -> McpClientDetection {
 
 func detectAllMcpClients(home: String = NSHomeDirectory()) -> [McpClientDetection] {
     McpClient.allCases.map { detectMcpClient($0, home: home) }
+}
+
+/// The directories after the system ones on a client tool's PATH, without any that somebody
+/// other than the user, root or an admin could write to.
+func trustedExtraToolDirectories(_ candidates: [String] = mcpExtraToolDirectories) -> [String] {
+    candidates.filter { candidate in
+        guard let real = resolveRealPath(candidate) else { return false }
+        return directoryChainIsTrusted(startingAt: real, leaf: .adminGroupWritable)
+    }
+}
+
+/// The launcher path an entry may be written with, or why there is none.
+enum McpLauncher: Equatable {
+    case ready(String)
+    case notPackaged
+    case notInstalled
+    /// Another user owns this copy, or can write to it or its folder.
+    case untrustedFolder
+
+    var path: String? {
+        if case .ready(let path) = self { return path }
+        return nil
+    }
+}
+
+/// The launcher for an add or update. An entry outlives the click, so the path has to stay this
+/// user's: only an app in /Applications or ~/Applications with a trusted directory chain counts.
+/// In a shared folder or on a disk image, another user could later put a file at the same path.
+/// The signature is not required, so a local build in an Applications folder can connect.
+func mcpLauncher(
+    appContents: URL, home: String, installedBundles: [String]? = nil
+) -> McpLauncher {
+    guard resolvedPackagedWrapper(appContents: appContents) != nil else { return .notPackaged }
+    switch resolveInstalledAppCommandTarget(
+        appBundleURL: appContents.deletingLastPathComponent(), home: home,
+        allowedInstallBundles: installedBundles, requireCodeSignature: false)
+    {
+    case .valid(let wrapper, _):
+        // A link in an Applications folder resolves to wherever the app really is.
+        let folders = ["/Applications/", (resolveRealPath(home) ?? home) + "/Applications/"]
+        guard installedBundles != nil || folders.contains(where: wrapper.hasPrefix) else { return .notInstalled }
+        return .ready(wrapper)
+    case .refused(.notInstalledLocation):
+        return .notInstalled
+    case .refused(.untrustedBundleChain):
+        return .untrustedFolder
+    case .refused:
+        return .notPackaged
+    }
 }
 
 /// The launcher path a client entry should point at: this app's own wrapper, as a realpath that

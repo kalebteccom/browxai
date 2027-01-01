@@ -82,3 +82,28 @@ describe("setTabVisibility", () => {
     expect(sc.bringToFront).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("setTabVisibility scratch tab", () => {
+  it.each([
+    { label: "after the hold", calls: [["background", 1]] as const },
+    { label: "on a later foreground", calls: [["background"], ["foreground"]] as const },
+  ])("closes the tab it opened $label", async ({ calls }) => {
+    const page = driven();
+    const sc = { ...scratch(), close: vi.fn(async () => undefined) };
+    const ctx = { pages: () => [page], newPage: vi.fn(async () => sc) };
+
+    for (const [state, holdMs] of calls) {
+      await setTabVisibility(page as any, ctx as any, state, holdMs);
+    }
+    expect(sc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a blank tab it did not open", async () => {
+    const page = driven();
+    const sc = { ...scratch(), close: vi.fn(async () => undefined) };
+    const ctx = { pages: () => [page, sc], newPage: vi.fn() };
+
+    await setTabVisibility(page as any, ctx as any, "background", 1);
+    expect(sc.close).not.toHaveBeenCalled();
+  });
+});

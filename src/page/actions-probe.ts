@@ -64,15 +64,17 @@ export interface PreProbeData {
 // partial data instead of consuming the whole action deadline.
 const PROBE_EVAL_MS = 1500;
 
-/** In-page: post-action checkbox/radio checked state (or "mixed"). */
-const checkedScript = (el: {
+/** In-page: post-action checkbox/radio checked state (or "mixed"), or
+ *  "password" for a password input. */
+const fieldStateScript = (el: {
   tagName?: string;
   type?: string;
   checked?: boolean;
   indeterminate?: boolean;
-}): boolean | "mixed" | undefined => {
+}): boolean | "mixed" | "password" | undefined => {
   const tag = el.tagName?.toLowerCase();
   const type = el.type?.toLowerCase();
+  if (tag === "input" && type === "password") return "password";
   if (tag !== "input" || (type !== "checkbox" && type !== "radio")) return undefined;
   if (el.indeterminate) return "mixed" as const;
   return el.checked === true;
@@ -169,6 +171,16 @@ async function readProbeValue(loc: Locator): Promise<string | null> {
     .catch(() => null);
 }
 
+/** A password field's value as bullets, so a saved or autofilled password is not
+ *  read back. A value the caller sent stays as it is, and so does one that is a
+ *  registered secret as a whole, which is masked to its alias. */
+function hidePassword(value: string, requested: string | undefined, cut: TextCut): string {
+  const masked = cut.mask?.(value) ?? value;
+  const wholeSecret = masked !== value && /^<[^<>]+>$/.test(masked);
+  if (value === requested || wholeSecret) return value;
+  return "•".repeat(value.length);
+}
+
 /** Fold the post-action owner/container ancestor state into the probe, composing
  *  `changed` deltas against the pre-action snapshot when one was supplied. */
 function applyAncestorState(
@@ -222,8 +234,8 @@ export async function probe(
       )
       .catch(() => false);
     const value = await readProbeValue(loc);
-    const checked = await loc
-      .evaluate(checkedScript, undefined, { timeout: PROBE_EVAL_MS })
+    const state = await loc
+      .evaluate(fieldStateScript, undefined, { timeout: PROBE_EVAL_MS })
       .catch(() => undefined);
     const displayRaw = await loc
       .evaluate(displayTextScript, pageReadLength(TEXT_MAX, cut.slack), {
@@ -232,7 +244,9 @@ export async function probe(
       .catch(() => null);
     const displayText = displayRaw === null ? null : clipPageText(displayRaw, TEXT_MAX, cut);
     const out: ElementProbe = { ref, stillAttached: true, focused, value: value ?? null };
-    if (checked !== undefined) out.checked = checked;
+    if (state === "password") {
+      if (out.value) out.value = hidePassword(out.value, valueRequested, cut);
+    } else if (state !== undefined) out.checked = state;
     if (valueRequested !== undefined) out.valueRequested = valueRequested;
     if (displayText !== null) out.displayText = displayText;
 

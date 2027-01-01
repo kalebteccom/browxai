@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { parseFlowDocument } from "../flow/yaml.js";
 import { Recorder } from "./recording.js";
 
 describe("Recorder", () => {
@@ -157,5 +158,58 @@ describe("Recorder", () => {
     expect(yaml).not.toContain("\u2029");
     expect(yaml).toContain("\\u2028");
     expect(yaml).toContain("\\u2029");
+  });
+
+  it("gives two hints that slug to one name their own locators", () => {
+    const r = new Recorder();
+    r.start("collide");
+    const hints = [
+      'role=button[name="Save"]',
+      'role=button[name="Save!"]',
+      'role=button[name="Save"]',
+      'role=button[name="Save 2"]',
+    ];
+    for (const selectorHint of hints) {
+      r.record({ type: "click", ref: "e1" }, "https://a.example.com", { selectorHint });
+    }
+    const { yaml } = r.end();
+    expect(yaml).toContain('button_save: "role=button[name=\\"Save\\"]"');
+    expect(yaml).toContain('button_save_3: "role=button[name=\\"Save!\\"]"');
+    expect(yaml).toContain('button_save_2: "role=button[name=\\"Save 2\\"]"');
+    expect([...yaml.matchAll(/target: \$(\w+)/g)].map((m) => m[1])).toEqual([
+      "button_save",
+      "button_save_3",
+      "button_save",
+      "button_save_2",
+    ]);
+  });
+
+  it("leaves a step whose target was inside an iframe out of the draft and says so", () => {
+    const r = new Recorder();
+    r.start("framed");
+    r.record({ type: "click", ref: "e1" }, "https://a.example.com", {
+      selectorHint: 'role=button[name="Pay"]',
+      lostScope: "frame",
+    });
+    const { yaml, warnings } = r.end();
+    expect(yaml).toContain("# skipped click-1: the target was inside an iframe");
+    expect(yaml).toContain("steps: []");
+    expect(yaml).not.toContain("role=button");
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("leaves a targeted scroll out of the draft, so the draft still loads", () => {
+    const r = new Recorder();
+    r.start("scrolls");
+    r.record({ type: "scroll", ref: "e1", value: "bottom" }, "https://a.example.com", {
+      selectorHint: '[data-testid="list"]',
+    });
+    r.record({ type: "click", ref: "e2" }, "https://a.example.com", {
+      selectorHint: '[data-testid="row"]',
+    });
+    const { yaml, warnings } = r.end();
+    expect(warnings).toEqual(['skipped scroll-1: a flow file has no "scroll" action']);
+    expect(yaml).not.toContain("action: scroll");
+    expect(parseFlowDocument(yaml).ok).toBe(true);
   });
 });

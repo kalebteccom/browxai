@@ -5,11 +5,10 @@
 // whose locators carry explicit snapshot-time stability, `durability: "snapshot-only"`,
 // and the contract's default miss policy.
 
-import { locatorNameFor, type RecordedStep } from "../page/recording.js";
+import { draftSkipReason, locatorNames, type RecordedStep } from "../page/recording.js";
 import { invariant } from "../util/invariant.js";
 import { DENIED_IDENTIFIERS } from "./compile-primitives.js";
 import {
-  FLOW_ACTION_TYPES,
   validateFlow,
   type FlowActionType,
   type FlowDocument,
@@ -17,14 +16,13 @@ import {
   type FlowStep,
   type NormalizedFlowDocument,
 } from "./schema.js";
+import { fitsSelectValue } from "./interpolation.js";
 import { formatIsoDate } from "./staleness.js";
 import type {
   FlowLocatorInput,
   LocatorContractOptions,
   LocatorContractReport,
 } from "./stability.js";
-
-const VALID_ACTIONS: ReadonlySet<string> = new Set(FLOW_ACTION_TYPES);
 
 export interface RecordedTraceBridgeOptions extends LocatorContractOptions {
   /** Explicit ISO-8601 date (`YYYY-MM-DD`) or UTC timestamp for `recordedAgainst`. */
@@ -61,17 +59,16 @@ export function flowFromRecordedTrace(
   const flowSteps: FlowStep[] = [];
   const ctx: HoistContext = { inputs: {}, warnings: [], literalCounter: 0 };
 
+  const names = locatorNames(steps, normalizeLocatorIdentifier);
   for (const step of steps) {
-    const hasNamedTarget =
-      step.selectorHint !== undefined &&
-      step.selectorHint.trim().length > 0 &&
-      (step.kind === "read" || step.action.type !== "navigate");
-
+    const skipped = draftSkipReason(step);
+    if (skipped !== null) {
+      ctx.warnings.push(`skipped ${step.id}: ${skipped}`);
+      continue;
+    }
     let target: string | undefined;
-    if (hasNamedTarget && step.selectorHint !== undefined) {
-      const selector = step.selectorHint.trim();
-      const baseName = normalizeLocatorIdentifier(locatorNameFor(step));
-      const locName = assignLocatorName(locators, baseName, selector);
+    const locName = names.get(step);
+    if (locName !== undefined && step.selectorHint !== undefined) {
       if (!Object.prototype.hasOwnProperty.call(locators, locName)) {
         locators[locName] = {
           selector: step.selectorHint,
@@ -82,8 +79,7 @@ export function flowFromRecordedTrace(
       target = `$${locName}`;
     }
 
-    const converted = convertStep(step, target, ctx);
-    if (converted) flowSteps.push(converted);
+    flowSteps.push(convertStep(step, target, ctx));
   }
 
   const recordedAgainst =
@@ -131,11 +127,7 @@ function hoistLiteralIfTemplate(
   return `{{ ${inputName} }}`;
 }
 
-function convertStep(
-  step: RecordedStep,
-  target: string | undefined,
-  ctx: HoistContext,
-): FlowStep | null {
+function convertStep(step: RecordedStep, target: string | undefined, ctx: HoistContext): FlowStep {
   const annotation = step.annotation
     ? {
         copy: step.annotation.copy,
@@ -165,23 +157,14 @@ function convertStep(
     };
   }
 
-  if (!VALID_ACTIONS.has(step.action.type)) {
-    ctx.warnings.push(`skipped unsupported recorded action "${step.action.type}" (${step.id})`);
-    return null;
-  }
+  // `draftSkipReason` has already dropped what a flow cannot hold.
   const action = step.action.type as FlowActionType;
-  if (
-    target === undefined &&
-    (action === "click" ||
-      action === "fill" ||
-      action === "hover" ||
-      action === "select" ||
-      action === "chooseOption")
-  ) {
-    ctx.warnings.push(`skipped targeted action "${action}" without selectorHint (${step.id})`);
-    return null;
-  }
-  const rawValue = step.action.url ?? step.action.value;
+  const list = step.action.values;
+  const values =
+    list !== undefined && !fitsSelectValue(list)
+      ? list.map((v, i) => hoistLiteralIfTemplate(v, step.id, `values[${i}]`, ctx))
+      : undefined;
+  const rawValue = values === undefined ? (step.action.url ?? step.action.value) : undefined;
   const value =
     rawValue !== undefined ? hoistLiteralIfTemplate(rawValue, step.id, "value", ctx) : undefined;
   return {
@@ -189,28 +172,10 @@ function convertStep(
     action,
     ...(target !== undefined ? { target } : {}),
     ...(value !== undefined ? { value } : {}),
+    ...(values !== undefined ? { values } : {}),
+    ...(step.action.exact === false ? { exact: false } : {}),
     ...(annotation !== undefined ? { annotation } : {}),
   };
-}
-
-function assignLocatorName(
-  locators: Readonly<Record<string, FlowLocatorInput>>,
-  baseName: string,
-  selector: string,
-): string {
-  const selectorOf = (entry: FlowLocatorInput | undefined): string | undefined =>
-    entry === undefined
-      ? undefined
-      : typeof entry === "string"
-        ? entry.trim()
-        : entry.selector.trim();
-  let candidate = baseName;
-  // cap: bounded by existing locator count plus 1.
-  for (let n = 2; Object.prototype.hasOwnProperty.call(locators, candidate); n += 1) {
-    if (selectorOf(locators[candidate]) === selector) return candidate;
-    candidate = `${baseName}_${n}`;
-  }
-  return candidate;
 }
 
 function normalizeLocatorIdentifier(raw: string): string {

@@ -83,17 +83,22 @@ async fn within<T>(
             let err = std::io::Error::new(ErrorKind::TimedOut, "timed out");
             return Poll::Ready(Err(err.into()));
         }
-        timer.get_or_insert_with(|| {
+        if timer.is_none() {
             let (cancel, cancelled) = mpsc::channel::<()>();
             let waker = cx.waker().clone();
-            std::thread::spawn(move || {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if cancelled.recv_timeout(left) == Err(RecvTimeoutError::Timeout) {
-                    waker.wake();
-                }
-            });
-            cancel
-        });
+            let spawn = std::thread::Builder::new()
+                .name("browxai-bus-within".into())
+                .spawn(move || {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if cancelled.recv_timeout(left) == Err(RecvTimeoutError::Timeout) {
+                        waker.wake();
+                    }
+                });
+            match spawn {
+                Ok(_) => timer = Some(cancel),
+                Err(err) => return Poll::Ready(Err(err.into())),
+            }
+        }
         Poll::Pending
     })
     .await
@@ -178,5 +183,108 @@ impl MessageIterator {
                 None => Ok(None),
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn within_returns_ready_output_and_handles_zero_limit() {
+        let ready = zbus::block_on(within(Duration::from_secs(2), async {
+            Ok::<_, zbus::Error>(42)
+        }));
+        assert_eq!(ready.unwrap(), 42);
+
+        let zero_limit = zbus::block_on(within(Duration::ZERO, async {
+            Ok::<_, zbus::Error>("done")
+        }));
+        assert_eq!(zero_limit.unwrap(), "done");
+    }
+
+    #[test]
+    fn within_propagates_non_timeout_error_from_future() {
+        let err = zbus::block_on(within(Duration::from_secs(2), async {
+            Err::<(), zbus::Error>(std::io::Error::new(ErrorKind::BrokenPipe, "closed").into())
+        }))
+        .unwrap_err();
+        assert!(!is_timeout(&err));
+        assert!(is_transport_closed(&err));
+    }
+
+    #[test]
+    fn within_times_out_for_pending_future_via_named_timer_thread() {
+        let err = zbus::block_on(within(
+            Duration::from_millis(25),
+            std::future::pending::<zbus::Result<()>>(),
+        ))
+        .unwrap_err();
+        assert!(is_timeout(&err));
+        assert!(!is_transport_closed(&err));
+    }
+
+    #[test]
+    fn within_wakes_and_resolves_after_pending_poll() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
+        let ready_fut = Arc::clone(&ready);
+        let started_fut = Arc::clone(&started);
+
+        let out = zbus::block_on(within(
+            Duration::from_secs(2),
+            poll_fn(move |cx| {
+                if ready_fut.load(Ordering::Acquire) {
+                    return Poll::Ready(Ok::<_, zbus::Error>(7));
+                }
+                if !started_fut.swap(true, Ordering::AcqRel) {
+                    let ready_bg = Arc::clone(&ready_fut);
+                    let waker = cx.waker().clone();
+                    std::thread::Builder::new()
+                        .name("bus-within-test".into())
+                        .spawn(move || {
+                            std::thread::sleep(Duration::from_millis(10));
+                            ready_bg.store(true, Ordering::Release);
+                            waker.wake();
+                        })
+                        .expect("spawn wake helper");
+                }
+                Poll::Pending
+            }),
+        ));
+        assert_eq!(out.unwrap(), 7);
+    }
+
+    #[test]
+    fn is_transport_closed_classifies_io_error_kinds() {
+        let closed_kinds = [
+            ErrorKind::BrokenPipe,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::NotConnected,
+        ];
+        for kind in closed_kinds {
+            let err: zbus::Error = std::io::Error::new(kind, "closed").into();
+            assert!(is_transport_closed(&err), "expected closed for {kind:?}");
+            assert!(!is_timeout(&err), "unexpected timeout for {kind:?}");
+        }
+
+        let timed_out: zbus::Error = std::io::Error::new(ErrorKind::TimedOut, "timeout").into();
+        assert!(is_timeout(&timed_out));
+        assert!(!is_transport_closed(&timed_out));
+
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::WouldBlock,
+            ErrorKind::Other,
+        ] {
+            let err: zbus::Error = std::io::Error::new(kind, "other").into();
+            assert!(!is_transport_closed(&err), "unexpected closed for {kind:?}");
+            assert!(!is_timeout(&err), "unexpected timeout for {kind:?}");
+        }
     }
 }

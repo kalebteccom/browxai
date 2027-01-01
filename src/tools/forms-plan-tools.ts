@@ -111,6 +111,7 @@ export function registerFormsPlanTools(
               confidenceFloor: args.confidenceFloor,
               ttlMs: args.ttlMs,
               testAttributes: config.testAttributes,
+              textCut: egressFor(e).textCut(),
               fallbackHints: {
                 coords: caps.enabled.has("action"),
                 evalJs: caps.enabled.has("eval"),

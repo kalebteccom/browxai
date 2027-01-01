@@ -229,8 +229,12 @@ export function createDaemonFlowExecutor(
       if (target !== undefined) return invoke("wait_for", { selector: target.selector });
       return invoke("wait_for", {});
     },
-    chooseOption: ({ target, option }) =>
-      act("choose_option", { selector: target.selector, option }, target.selector),
+    chooseOption: ({ target, option, exact }) =>
+      act(
+        "choose_option",
+        { selector: target.selector, option, ...(exact === false ? { exact } : {}) },
+        target.selector,
+      ),
     goBack: () => act("go_back", {}),
     goForward: () => act("go_forward", {}),
     extract: async ({ schema, target, scope }) => {

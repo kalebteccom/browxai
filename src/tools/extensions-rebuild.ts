@@ -13,7 +13,6 @@ import { installSessionEgressGuard, wireContext } from "../session/playwright-po
 import type { EgressPolicy } from "../policy/egress-policy.js";
 import { resolveProfileDir } from "../session/profile-guard.js";
 import { planChromiumChannel } from "../session/chromium-launch-posture.js";
-import { resolveDevice } from "../session/device.js";
 import { RefRegistry } from "../page/refs.js";
 import { closeForRelaunch } from "../page/har.js";
 import { engineEntry } from "../engine/registry.js";
@@ -25,7 +24,7 @@ import { orClose } from "../util/or-close.js";
 import { requirePlaywright } from "../engine/index.js";
 import type { BrowserSession } from "../session/types.js";
 import type { CapabilityConfig } from "../util/capabilities.js";
-import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
+import type { ConfigStore } from "../util/config-store.js";
 import type { Workspace } from "../util/workspace.js";
 import type { StartOptions } from "./start-options.js";
 
@@ -37,7 +36,6 @@ export interface ExtensionRebuildDeps {
   configStore: ConfigStore;
   workspace: Workspace;
   opts: StartOptions;
-  resolvedConfig: ResolvedConfig;
   /** The server's egress guard policy. Absent: the session keeps the policy
    *  its guard log already holds. */
   egressPolicy?: EgressPolicy;
@@ -74,9 +72,9 @@ function assertStillOpen(e: SessionEntry, deps: ExtensionRebuildDeps): void {
 
 async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<void> {
   assertStillOpen(e, deps);
-  const { configStore, workspace, opts, resolvedConfig } = deps;
-  const headless = opts.headless ?? resolvedConfig.headless;
+  const { configStore, workspace, opts } = deps;
   const launchConfig = configStore.resolve();
+  const headless = e.launchHeadless ?? opts.headless ?? launchConfig.headless;
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
   // Relaunch on the directory the session actually launched on. `launchProfile`
   // is set only for an explicit name, so a session on the workspace default
@@ -109,17 +107,10 @@ async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<voi
   // Playwright would otherwise write the raw file, cookies included.
   await closeForRelaunch(e.har, () => e.session.close());
   try {
-    // Resolve device fresh from the current resolved config (no spec stored
-    // post-creation; the device-emulation state on `e.deviceEmulation` is
-    // re-applied below).
-    const device = resolveDevice({
-      device: resolvedConfig.defaultDevice,
-      viewport: resolvedConfig.defaultViewport,
-    });
     const sess = await openManagedSession({
       headless,
       profileDir,
-      device,
+      device: e.launchDevice,
       disableWebSecurity,
       chromiumSandbox: launchConfig.chromiumSandbox,
       chromiumSandboxSource: configStore.chromiumSandboxSource(),

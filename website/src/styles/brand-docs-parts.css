@@ -5,7 +5,7 @@
 .browx-trust {
   display: block;
   width: 100%;
-  max-width: 680px;
+  max-width: 360px;
   height: auto;
   margin: var(--space-2) 0 var(--space-5h);
 }
@@ -28,7 +28,7 @@
 .browx-trust .tb-tag {
   fill: var(--sl-color-text-accent);
   font-family: var(--browx-font-body);
-  font-size: 13px;
+  font-size: 12px;
 }
 .browx-trust .tb-link {
   stroke: var(--sl-color-text-accent);
@@ -38,7 +38,7 @@
 .browx-trust .tb-label {
   fill: var(--sl-color-gray-3);
   font-family: var(--browx-font-body);
-  font-size: 12px;
+  font-size: 13px;
 }
 .browx-trust .tb-untrusted rect {
   fill: var(--browx-danger-tint);
@@ -55,41 +55,59 @@
 .browx-trust .tb-untrusted-tag {
   fill: var(--browx-danger);
   font-family: var(--browx-font-body);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 /* ---- Docs pages: copyable code, reading, small screens ------------------- */
 
 /* Inline code that holds a command or a BROWX_* name. rehype-copyable-code adds the
    class at build time, so the chip has its final size in the first layout. A command
-   stays on one line and scrolls sideways inside its own chip. Touch pointers keep a
-   44px tap target; fine pointers keep natural inline height inside prose. */
+   stays on one line and scrolls sideways inside its own chip. The target is 44px, and the
+   part above and below the text is a transparent border pulled back by a negative margin,
+   so the chip looks like any other inline code and the lines keep their rhythm. */
 .browx-copyable {
   position: relative;
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
   max-width: 100%;
-  vertical-align: middle;
+  min-height: var(--browx-tap);
+  vertical-align: baseline;
   white-space: nowrap;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
-@media (pointer: coarse) {
-  .browx-copyable {
-    min-height: var(--browx-tap);
+/* Extra specificity: this replaces the border and radius of the inline-code rule. */
+.sl-markdown-content code.browx-copyable {
+  margin-block: calc(-1 * var(--browx-chip-hit));
+  border: 0 solid transparent;
+  border-block-width: var(--browx-chip-hit);
+  border-radius: var(--browx-radius-chip) / calc(var(--browx-radius-chip) + var(--browx-chip-hit));
+  background-clip: padding-box;
+  /* The visible edge. An inset ring stays put while a long command scrolls under it. */
+  box-shadow: inset 0 0 0 1px var(--browx-code-border);
+}
+/* Forced colours paint a transparent border and drop the ring, so the chip is a plain box there. */
+@media (forced-colors: active) {
+  .sl-markdown-content code.browx-copyable {
+    margin-block: 0;
+    border-width: 1px;
+    border-radius: var(--browx-radius-chip);
   }
 }
 /* docs-enhance.ts sets the title when a click copies. */
 .browx-copyable[title] {
   cursor: pointer;
 }
-.browx-copyable:hover {
-  border-color: var(--sl-color-text-accent);
+.sl-markdown-content code.browx-copyable:hover,
+.sl-markdown-content code.browx-copyable:active {
+  background-color: var(--browx-tint);
+  color: var(--sl-color-text-accent);
 }
-.browx-copyable:active {
-  border-color: var(--sl-color-text-accent);
-  background: var(--browx-tint);
+/* A link on the line above or below stays on top of a chip's hit area. */
+.sl-markdown-content :is(p, li, td, dd) a:not(:where(.not-content *)) {
+  position: relative;
+  z-index: 1;
 }
 /* The label covers the chip on copied only, so failed never hides the selected text. */
 .browx-copyable[data-copy-state="copied"]::after {
@@ -108,11 +126,18 @@
   white-space: nowrap;
   pointer-events: none;
 }
-.browx-copyable[data-copy-state="failed"] {
-  border-color: var(--browx-danger-stroke);
+.sl-markdown-content code.browx-copyable[data-copy-state="failed"] {
+  box-shadow: inset 0 0 0 1px var(--browx-danger-stroke);
 }
-.browx-copyable[data-copy-state="failed"]:not(:focus-visible) {
-  outline: 1px solid var(--browx-danger-stroke);
+.browx-copy-hint {
+  display: inline-block;
+  max-width: 100%;
+  margin-inline-start: var(--space-1);
+  color: var(--browx-danger);
+  font: 500 0.8125rem/1.4 var(--browx-font-body);
+  white-space: normal;
+  overflow-wrap: break-word;
+  vertical-align: middle;
 }
 /* Previous and next: flat like every other card. The title reads at heading scale,
    and the border takes the accent on hover, press and focus. */

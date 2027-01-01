@@ -4,7 +4,7 @@
 // recorded in state.json, and `current` stays as it was. A held version (see
 // runtime-guards.ts) is applied only when `--version` names it.
 
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   guardReason,
@@ -246,6 +246,11 @@ async function stage(paths: RuntimePaths, info: VersionInfo, deps: ApplyDeps): P
       ? fail(`the provenance check couldn't run: ${provenance.detail}`)
       : fail(`verification failed: ${provenance.detail}`, "verification failed");
   }
+  const lockMismatch = stagedLockfileIntegrityMismatch(prefix, info);
+  if (lockMismatch) {
+    deps.out(`  ✗ ${lockMismatch}\n`);
+    return fail(`verification failed: ${lockMismatch}`, "verification failed");
+  }
   const current = readCurrent(paths);
   const smoke: SmokeResult = await (deps.smoke ?? smokeCheck)(
     { cli: cliOf(prefix), version: v },
@@ -304,6 +309,42 @@ function recordFailure(paths: RuntimePaths, v: string, held?: string): void {
   const state = readState(paths);
   const failed = { ...state.failed, [v]: (state.failed?.[v] ?? 0) + 1 };
   writeState(paths, { ...state, failed, ...(held ? { held: { ...state.held, [v]: held } } : {}) });
+}
+
+function stagedLockfileIntegrityMismatch(prefix: string, info: VersionInfo): string | undefined {
+  const lockPath = join(prefix, "package-lock.json");
+  if (!existsSync(lockPath)) return `${info.version}: the staged tree has no package-lock.json`;
+  const expected = info.integrity?.trim();
+  if (!expected) {
+    return `${info.version}: missing registry integrity to verify staged package-lock.json`;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(lockPath, "utf8")) as unknown;
+  } catch {
+    return `${info.version}: staged package-lock.json could not be parsed`;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return `${info.version}: staged package-lock.json is not a JSON object`;
+  }
+  const packages = (parsed as Record<string, unknown>).packages;
+  if (!packages || typeof packages !== "object" || Array.isArray(packages)) {
+    return `${info.version}: staged package-lock.json has no packages map`;
+  }
+  const entry = Object.hasOwn(packages, "node_modules/browxai")
+    ? (packages as Record<string, unknown>)["node_modules/browxai"]
+    : undefined;
+  const stagedIntegrity =
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? (entry as Record<string, unknown>).integrity
+      : undefined;
+  if (typeof stagedIntegrity !== "string" || !stagedIntegrity.trim()) {
+    return `${info.version}: staged package-lock.json is missing packages["node_modules/browxai"].integrity`;
+  }
+  if (stagedIntegrity.trim() !== expected) {
+    return `${info.version}: staged package-lock.json integrity does not match registry integrity`;
+  }
+  return undefined;
 }
 
 /** npm's first error line, leaving out the pointer to its debug log. */

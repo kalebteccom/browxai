@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
@@ -141,6 +141,10 @@ describe("runScreenshotOn — happy path", () => {
     expect(r.paths.length).toBeGreaterThanOrEqual(1);
     expect(source.disposed).toBe(true);
     for (const fp of r.paths) expect(existsSync(fp)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(r.paths[0]!).mode & 0o777).toBe(0o600);
+      expect(statSync(join(WS, `evt/${trigger}`)).mode & 0o777).toBe(0o700);
+    }
   });
 });
 

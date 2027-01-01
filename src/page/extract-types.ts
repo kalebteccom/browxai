@@ -2,6 +2,8 @@
 // the `extract` orchestrator and the resolution engine. Split out of extract.ts
 // so neither file carries the other's bulk; re-exported through `./extract.js`.
 
+import type { TextCut } from "../util/frame-cap.js";
+
 /** Private marker stamped on a hint when the implicit name-as-query lowering ran
  *  (so the per-leaf resolver knows the query is internal, not user-supplied — and
  *  skips the retirement warning). Module-private symbol; never surfaces in
@@ -93,6 +95,8 @@ export interface ExtractOptions {
    *  selector-as-collection alias are NOT promoted by this flag — those
    *  are educational signals, not typo-like errors. */
   strictUnknownHintKeys?: boolean;
+  /** Masks page text before the snapshot cuts it. */
+  textCut?: TextCut;
 }
 
 export interface ExtractEvidence {

@@ -82,13 +82,19 @@ export function spawnNativeLogProcess(
       droppingUntilNewline = false;
       remaining = remaining.slice(nl + 1);
     }
-    const combined = partial + remaining;
+    let combined = partial + remaining;
+    let trailingCr = "";
+    if (combined.endsWith("\r")) {
+      trailingCr = "\r";
+      combined = combined.slice(0, -1);
+    }
     const parts = combined.split(/\r?\n/);
-    partial = parts.pop() ?? "";
+    partial = (parts.pop() ?? "") + trailingCr;
     for (const part of parts) {
       emitLine(part);
     }
-    if (partial.length > MAX_PARTIAL_LINE_CHARS) {
+    const effectiveLen = partial.endsWith("\r") ? partial.length - 1 : partial.length;
+    if (effectiveLen > MAX_PARTIAL_LINE_CHARS) {
       emitLine(partial.slice(0, MAX_PARTIAL_LINE_CHARS));
       partial = "";
       droppingUntilNewline = true;
@@ -109,8 +115,9 @@ export function spawnNativeLogProcess(
 
   child.on("close", (code: number | null) => {
     if (!stopped && partial.length > 0) {
-      emitLine(partial);
+      const flushed = partial.endsWith("\r") ? partial.slice(0, -1) : partial;
       partial = "";
+      if (flushed.length > 0) emitLine(flushed);
     }
     if (!stopped && code !== null && code !== 0 && stderrText.trim()) {
       emitError(new Error(`${command} exited with code ${code}: ${stderrText.trim()}`));

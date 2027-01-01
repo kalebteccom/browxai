@@ -44,6 +44,26 @@ function idbOriginGuard(page: Page, tool: string): void {
   }
 }
 
+// --- open ------------------------------------------------------------------
+
+/** In-page statement that binds `db` to the database `dbName` without ever
+ *  creating it. A missing database starts an upgrade on open, and aborting that
+ *  upgrade removes it again, so the app's own first open still upgrades. */
+function openExisting(dbName: string, tool: string): string {
+  const missing = `${tool}: database "${dbName}" does not exist. Call idb_list_databases to see which databases exist.`;
+  const blocked = `${tool}: open blocked, another connection holds the database. Close it and retry.`;
+  return (
+    `var db = await new Promise(function (resolve, reject) { ` +
+    `  var created = false; ` +
+    `  var req = ${IDB_API}.open(${JSON.stringify(dbName)}); ` +
+    `  req.onupgradeneeded = function () { created = true; req.transaction.abort(); }; ` +
+    `  req.onsuccess = function () { resolve(req.result); }; ` +
+    `  req.onerror = function () { reject(created ? new Error(${JSON.stringify(missing)}) : req.error); }; ` +
+    `  req.onblocked = function () { reject(new Error(${JSON.stringify(blocked)})); }; ` +
+    `}); `
+  );
+}
+
 // --- reads -----------------------------------------------------------------
 
 /** Enumerate every database visible to the current origin. Uses
@@ -69,8 +89,8 @@ export async function idbListDatabases(
   return await page.evaluate(expr);
 }
 
-/** List the object-store names inside a database (read-only — does NOT
- *  trigger an upgrade). */
+/** List the object-store names inside an existing database (read-only: a
+ *  missing one is refused, not created). */
 export async function idbListStores(
   page: Page,
   args: { dbName: string },
@@ -80,12 +100,7 @@ export async function idbListStores(
   idbOriginGuard(page, tool);
   const expr =
     `(async () => { ` +
-    `var db = await new Promise(function (resolve, reject) { ` +
-    `  var req = ${IDB_API}.open(${JSON.stringify(args.dbName)}); ` +
-    `  req.onsuccess = function () { resolve(req.result); }; ` +
-    `  req.onerror = function () { reject(req.error); }; ` +
-    `  req.onblocked = function () { reject(new Error("idb_list_stores: open blocked, close other connections to \\"" + ${JSON.stringify(args.dbName)} + "\\" first")); }; ` +
-    `}); ` +
+    openExisting(args.dbName, tool) +
     `var names = Array.prototype.slice.call(db.objectStoreNames); ` +
     `var version = db.version; ` +
     `db.close(); ` +
@@ -118,12 +133,7 @@ export async function idbGet(
   const expr =
     `(async () => { ` +
     `var key = ${JSON.stringify(args.key)}; ` +
-    `var db = await new Promise(function (resolve, reject) { ` +
-    `  var req = ${IDB_API}.open(${JSON.stringify(args.dbName)}); ` +
-    `  req.onsuccess = function () { resolve(req.result); }; ` +
-    `  req.onerror = function () { reject(req.error); }; ` +
-    `  req.onblocked = function () { reject(new Error("${tool}: open blocked, another connection holds the database. Close it and retry.")); };` +
-    `}); ` +
+    openExisting(args.dbName, tool) +
     `if (!db.objectStoreNames.contains(${JSON.stringify(args.storeName)})) { ` +
     `  db.close(); ` +
     `  throw new Error("${tool}: object store \\"" + ${JSON.stringify(args.storeName)} + "\\" does not exist in db \\"" + ${JSON.stringify(args.dbName)} + "\\". Call idb_list_stores to see which stores it has.");` +
@@ -165,12 +175,7 @@ export async function idbPut(
     `(async () => { ` +
     `var key = ${JSON.stringify(args.key)}; ` +
     `var value = ${JSON.stringify(args.value)}; ` +
-    `var db = await new Promise(function (resolve, reject) { ` +
-    `  var req = ${IDB_API}.open(${JSON.stringify(args.dbName)}); ` +
-    `  req.onsuccess = function () { resolve(req.result); }; ` +
-    `  req.onerror = function () { reject(req.error); }; ` +
-    `  req.onblocked = function () { reject(new Error("${tool}: open blocked, another connection holds the database. Close it and retry.")); };` +
-    `}); ` +
+    openExisting(args.dbName, tool) +
     `if (!db.objectStoreNames.contains(${JSON.stringify(args.storeName)})) { ` +
     `  db.close(); ` +
     `  throw new Error("${tool}: object store \\"" + ${JSON.stringify(args.storeName)} + "\\" does not exist in db \\"" + ${JSON.stringify(args.dbName)} + "\\". browxai cannot create a store (that needs an upgrade transaction), so create it from app code first. Call idb_list_stores to see which stores exist."); ` +
@@ -208,12 +213,7 @@ export async function idbDelete(
   const expr =
     `(async () => { ` +
     `var key = ${JSON.stringify(args.key)}; ` +
-    `var db = await new Promise(function (resolve, reject) { ` +
-    `  var req = ${IDB_API}.open(${JSON.stringify(args.dbName)}); ` +
-    `  req.onsuccess = function () { resolve(req.result); }; ` +
-    `  req.onerror = function () { reject(req.error); }; ` +
-    `  req.onblocked = function () { reject(new Error("${tool}: open blocked, another connection holds the database. Close it and retry.")); };` +
-    `}); ` +
+    openExisting(args.dbName, tool) +
     `if (!db.objectStoreNames.contains(${JSON.stringify(args.storeName)})) { ` +
     `  db.close(); ` +
     `  throw new Error("${tool}: object store \\"" + ${JSON.stringify(args.storeName)} + "\\" does not exist in db \\"" + ${JSON.stringify(args.dbName)} + "\\". Call idb_list_stores to see which stores it has.");` +
@@ -246,12 +246,7 @@ export async function idbClear(
   idbOriginGuard(page, tool);
   const expr =
     `(async () => { ` +
-    `var db = await new Promise(function (resolve, reject) { ` +
-    `  var req = ${IDB_API}.open(${JSON.stringify(args.dbName)}); ` +
-    `  req.onsuccess = function () { resolve(req.result); }; ` +
-    `  req.onerror = function () { reject(req.error); }; ` +
-    `  req.onblocked = function () { reject(new Error("${tool}: open blocked, another connection holds the database. Close it and retry.")); };` +
-    `}); ` +
+    openExisting(args.dbName, tool) +
     `if (!db.objectStoreNames.contains(${JSON.stringify(args.storeName)})) { ` +
     `  db.close(); ` +
     `  throw new Error("${tool}: object store \\"" + ${JSON.stringify(args.storeName)} + "\\" does not exist in db \\"" + ${JSON.stringify(args.dbName)} + "\\". Call idb_list_stores to see which stores it has.");` +

@@ -13,7 +13,17 @@
 #
 #   docker build -f deploy/ci/keystone.Dockerfile \
 #     --build-arg PLAYWRIGHT_VERSION=1.65.1 -t browxai-ci:node26-pw1.65.1 deploy/ci
-FROM node:26-bookworm
+#
+# The digest is the multi-arch index digest of the tag (read from Docker Hub on 2026-12-28), the same
+# one the Node 26 steps of gate.yml use, so a moved tag cannot change the base of a rebuild. To bump it, take
+# the new index digest of the tag for all of them.
+#
+# There is no USER line, so the container runs as root. The clone, install and plugin-build steps run as
+# root and own the shared workspace, and vitest writes its cache and bundled config into node_modules
+# there, so another user would need the ownership changed between the steps. The shards have never been
+# run as another user. No registry serves this image and nothing deploys it. The image for adopters is
+# deploy/Dockerfile, which runs as pwuser.
+FROM node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 
 LABEL org.opencontainers.image.title="browxai-ci" \
       org.opencontainers.image.description="CI shard image with Node 26, pnpm, and Playwright OS dependencies" \

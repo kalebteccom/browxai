@@ -31,7 +31,7 @@ func updateSessionConfiguration(protocolClasses: [AnyClass]? = nil) -> URLSessio
     config.waitsForConnectivity = false
     config.httpMaximumConnectionsPerHost = 1
     config.httpAdditionalHeaders = [:]
-    config.tlsMinimumSupportedProtocolVersion = .TLSv12
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
     if let classes = protocolClasses { config.protocolClasses = classes }
     return config
 }

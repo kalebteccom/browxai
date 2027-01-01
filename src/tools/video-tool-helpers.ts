@@ -382,7 +382,7 @@ export async function executeStopVideo(
     pendingFinalize: r.pendingFinalize,
     finalized: r.finalized,
     finalizesOn: "close_session",
-    hint: "Playwright finalizes the .webm only when the context closes. Call `close_session` to flush; then `get_video` to read the file. Playwright has no mid-context flush for `recordVideo`, the same as for `open_session({har})`.",
+    hint: "Playwright finalizes the .webm only when the context closes. Call `close_session` to flush; then `get_video` to read the file. Playwright has no mid-context flush for `recordVideo` (unlike `open_session({har})`, which `stop_har` can flush mid-session).",
   });
 }
 

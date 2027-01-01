@@ -439,6 +439,17 @@ describe("vault CLIs get `--` before the account", () => {
     ]);
   });
 
+  it("bitwarden keeps unparseable output out of its error", async () => {
+    const { run } = recordingRun("hunter2-secret");
+    const { provider } = resolveCredentialsProvider(
+      { BROWX_CREDENTIALS_PROVIDER: "bitwarden" },
+      run,
+    );
+    const res = await provider.getCredential("item-id-1");
+    expect(res).toMatchObject({ ok: false, error: "could not parse bw output as JSON" });
+    expect(JSON.stringify(res)).not.toContain("hunter2");
+  });
+
   it("lastpass", async () => {
     const { calls, run } = recordingRun("123456");
     const { provider } = resolveCredentialsProvider(
@@ -684,5 +695,15 @@ describe("runArgv with a CLI that quits before reading its input", () => {
       stdin: "x".repeat(4 * 1024 * 1024),
     });
     expect(r).toMatchObject({ ok: false, code: 3 });
+  });
+});
+
+describe("runArgv output decoding", () => {
+  it("keeps a character that arrives split over two chunks", async () => {
+    const script =
+      "process.stdout.write(Buffer.from([0xc3]));" +
+      "setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 200);";
+    const r = await runArgv([process.execPath, "-e", script]);
+    expect(r.stdout).toBe("\u00e9");
   });
 });

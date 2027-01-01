@@ -105,6 +105,8 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         sess,
         mode,
         channel,
+        headless,
+        device,
         usesBrowserProfile,
         nativeVideoBasePath,
         creationReplayHars,
@@ -273,6 +275,8 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
             ? { launchProfile: spec.profile }
             : {}),
           ...(mode === "persistent" && channel ? { launchChannel: channel } : {}),
+          launchHeadless: headless,
+          ...(device ? { launchDevice: device } : {}),
           openedAt: Date.now(),
           openWarnings,
           lastActivityAt: Date.now(),

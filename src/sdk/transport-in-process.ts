@@ -79,7 +79,8 @@ export async function openInProcessTransport(opts: StartOptions = {}): Promise<S
 
 // RFC 0004 P4 / D6 — self-register under the "in-process" mode. The factory maps
 // the SDK options to this opener's argument shape EXACTLY as the old
-// `case "in-process"` arm did (`{ attachCdp, headless }`).
+// `case "in-process"` arm did (`{ attachCdp, headless }`), plus `config`.
 registerTransport("in-process", {
-  open: (opts) => openInProcessTransport({ attachCdp: opts.attachCdp, headless: opts.headless }),
+  open: ({ attachCdp, headless, config }) =>
+    openInProcessTransport({ attachCdp, headless, config }),
 });

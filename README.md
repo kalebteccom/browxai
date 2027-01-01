@@ -171,7 +171,7 @@ await browxai.close();
 Three transports:
 
 - **In-process** (default). One Node process, with the SDK driving the server inside it. `close()` shuts the embedded server.
-- **Stdio child** (`transport: "stdio-child"`). Spawns the `browxai` bin as a subprocess and speaks MCP-over-stdio. `close()` ends the child.
+- **Stdio child** (`transport: "stdio-child"`). Spawns the `browxai` bin as a subprocess and speaks MCP-over-stdio. The child gets the parent's `BROWX_*` variables, then `env`. `close()` ends the child.
 - **Socket-attached** (`endpoint: "unix:///tmp/foo.sock"`). Connects to a long-running `browxai serve --socket /tmp/foo.sock` process (macOS and Linux; Windows daemon pipe transport stays refused until a signed helper release is pinned). Several clients can attach to one server, for example a parent agent plus a child script that drive the same session ids. Each session on that server launches its own browser. `close()` ends only the local connection.
 
 The same safety gates apply as on the MCP path. Tools that broaden the security posture (`eval_js`, `network_body`, `register_secret`, `upload_file`, …) are **off by default** and only appear once their capability is named in `createBrowxai({ capabilities })`, and in the server's own capability set (`BROWX_CAPABILITIES`), which gates the same tool independently. Calling a non-exposed tool, even via `client.callTool("eval_js", …)`, fails with a `BROWXAI_SDK_NOT_EXPOSED` error before anything hits the wire; a name no tool registers fails with `BROWXAI_SDK_UNKNOWN_TOOL`.

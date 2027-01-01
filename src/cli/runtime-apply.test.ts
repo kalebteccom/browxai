@@ -270,6 +270,107 @@ describe("applyVersion", () => {
     const r = await applyVersion(paths, { version: "0.22.0" }, deps());
     expect(r).toMatchObject({ ok: false, reason: expect.stringContaining("has no cli.js") });
   });
+
+  it("holds a version whose staged tree has no package-lock.json, before the smoke check", async () => {
+    const { paths } = setup("0.21.0");
+    let smoked = false;
+    const r = await applyVersion(
+      paths,
+      releasedInfo("0.22.0", "2026-11-26T16:29:27.814Z"),
+      deps({
+        npmRun: fakeNpm({ lockfile: false }),
+        smoke: () => {
+          smoked = true;
+          return Promise.resolve<SmokeResult>({ ok: true, notes: [] });
+        },
+      }),
+    );
+    expect(r).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("the staged tree has no package-lock.json"),
+    });
+    expect(smoked).toBe(false);
+    expect(readCurrent(paths)).toBe("0.21.0");
+    expect(readState(paths).held).toEqual({ "0.22.0": "verification failed" });
+  });
+
+  it("verifies staged package-lock.json integrity and holds on mismatch or missing entry", async () => {
+    const info = releasedInfo("0.22.0", "2026-11-26T16:29:27.814Z");
+    const withLock = (lockContent: unknown) => {
+      const base = fakeNpm();
+      return async (file: string, args: readonly string[], opts?: { cwd?: string }) => {
+        const res = await base(file, args, opts);
+        if (args.includes("install") && res.status === 0) {
+          const prefix = args[args.indexOf("--prefix") + 1]!;
+          writeFileSync(join(prefix, "package-lock.json"), JSON.stringify(lockContent));
+        }
+        return res;
+      };
+    };
+
+    const okRt = setup("0.21.0");
+    const okRes = await applyVersion(
+      okRt.paths,
+      info,
+      deps({
+        npm: {
+          node: "/usr/bin/node",
+          npmCli: "/usr/lib/npm-cli.js",
+          run: withLock({
+            lockfileVersion: 3,
+            packages: { "node_modules/browxai": { version: "0.22.0", integrity: info.integrity } },
+          }),
+          env: {},
+        },
+      }),
+    );
+    expect(okRes).toEqual({ ok: true, version: "0.22.0", previous: "0.21.0" });
+    okRt.cleanup();
+
+    const mismatchRt = setup("0.21.0");
+    const mismatchRes = await applyVersion(
+      mismatchRt.paths,
+      info,
+      deps({
+        npm: {
+          node: "/usr/bin/node",
+          npmCli: "/usr/lib/npm-cli.js",
+          run: withLock({
+            lockfileVersion: 3,
+            packages: {
+              "node_modules/browxai": { version: "0.22.0", integrity: "sha512-wrong==" },
+            },
+          }),
+          env: {},
+        },
+      }),
+    );
+    expect(mismatchRes).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/package-lock\.json integrity does not match/),
+    });
+    expect(readState(mismatchRt.paths).held).toEqual({ "0.22.0": "verification failed" });
+    mismatchRt.cleanup();
+
+    const missingRt = setup("0.21.0");
+    const missingRes = await applyVersion(
+      missingRt.paths,
+      info,
+      deps({
+        npm: {
+          node: "/usr/bin/node",
+          npmCli: "/usr/lib/npm-cli.js",
+          run: withLock({ lockfileVersion: 3, packages: {} }),
+          env: {},
+        },
+      }),
+    );
+    expect(missingRes).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/missing packages\["node_modules\/browxai"\]\.integrity/),
+    });
+    expect(readState(missingRt.paths).held).toEqual({ "0.22.0": "verification failed" });
+  });
 });
 
 describe("selectVersion on the next channel", () => {

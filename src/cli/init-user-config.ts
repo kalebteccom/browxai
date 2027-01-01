@@ -154,6 +154,12 @@ export function applyUserConfig(
   };
   mkdirSync(dirname(plan.path), { recursive: true });
   const target = realTarget(plan.path);
+  // The diff may have waited on a confirmation, and clients rewrite these files.
+  if ((readIfExists(target) ?? "") !== plan.before) {
+    throw Object.assign(new Error(`${plan.path} changed since it was read. Run this again.`), {
+      code: "client-config-changed",
+    });
+  }
   const mode = existingMode(target);
   if (mode !== undefined) replaceVia(`${target}.browxai-bak`, readFileSync(target), mode, steps);
   replaceVia(target, plan.after, mode ?? 0o600, steps);

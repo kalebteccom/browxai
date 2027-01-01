@@ -18,6 +18,7 @@ import {
   devicectlVersionArgs,
   iosTargetFrom,
   isAllowlisted,
+  isLoopback,
   namedDeviceEntry,
   parsePhysicalDevices,
   partitionByAllowlist,
@@ -208,12 +209,6 @@ async function getValue(http: WdaHttp, url: string): Promise<Answer> {
   } catch {
     return { answered: false };
   }
-}
-
-const LOOPBACK = new Set(["localhost", "::1", "[::1]"]);
-
-function isLoopback(host: string): boolean {
-  return LOOPBACK.has(host.toLowerCase()) || /^127\./.test(host);
 }
 
 /** The WebDriverAgent base URL, or the warning row that explains why there is none. */

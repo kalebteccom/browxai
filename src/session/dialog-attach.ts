@@ -44,7 +44,8 @@ export interface AttachDialogOptions {
   root?: Page;
 }
 
-async function isOwnedPopup(page: Page, owned: WeakSet<Page>): Promise<boolean> {
+/** True when `page` was opened, directly or through other popups, by a page in `owned`. */
+export async function isOwnedPopup(page: Page, owned: Pick<Set<Page>, "has">): Promise<boolean> {
   if (typeof page.opener !== "function") return false;
   let cur: Page | null = await page.opener().catch(() => null);
   for (let depth = 0; cur && depth < 16; depth++) {

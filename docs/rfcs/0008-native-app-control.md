@@ -2,11 +2,11 @@
 
 **Date:** 2026-09-15
 **Status:** Built. The `ios-app` and `android-app` engines ship (0.11.0), and the tool reference says what ships. Section 10 (2026-11-23) planned the real-device lane. It shipped as [RFC 0014](0014-ios-real-device-engine.md) (iOS, 0.22.0) and [RFC 0017](0017-android-physical-device.md) (Android, 0.23.0 and 0.24.0), unverified on hardware beyond the WebDriverAgent probe in section 10.10.
-**Trigger:** Owner directive relayed by the Control+ team, 2026-09-15. Their QA workflow has a stage where an agent exercises the product and a person signs off on the recording. On web that stage is browxai. On native they plan to adopt Callstack's `agent-device`, chosen after a two-platform trial. This RFC also closes [`references/04-decision-matrix.md`](references/04-decision-matrix.md) **D8**, which has sat blocked on exactly this product input since June 2026.
+**Trigger:** Owner directive relayed by an early adopter team, 2026-09-15. Their QA workflow has a stage where an agent exercises the product and a person signs off on the recording. On web that stage is browxai. On native they plan to adopt Callstack's `agent-device`, chosen after a two-platform trial. This RFC also closes [`references/04-decision-matrix.md`](references/04-decision-matrix.md) **D8**, which has sat blocked on exactly this product input since June 2026.
 
 ## What this is for
 
-An agent drives a native mobile app the way a user would, and the session becomes evidence a human validates. That is the same sentence RFC 0007 opens with, minus the browser. The Control+ team's trial produced a shopping list: one MCP surface over iOS simulators and Android emulators, find by accessibility id or testID, tap, type, scroll, swipe, read the screen, a diff of what changed after each action, a whole-session video with touches drawn in, a timestamped step log, screenshots that match the screen, and CI on a macOS runner with the first-run build cached. Targets are two bare React Native apps, RN 0.81.4, JavaScript, no Expo.
+An agent drives a native mobile app the way a user would, and the session becomes evidence a human validates. That is the same sentence RFC 0007 opens with, minus the browser. An early adopter trial produced a shopping list: one MCP surface over iOS simulators and Android emulators, find by accessibility id or testID, tap, type, scroll, swipe, read the screen, a diff of what changed after each action, a whole-session video with touches drawn in, a timestamped step log, screenshots that match the screen, and CI on a macOS runner with the first-run build cached. Targets are two bare React Native apps, RN 0.81.4, JavaScript, no Expo.
 
 Every item on that list is a feature `agent-device` already has. None of them is the reason to build this.
 

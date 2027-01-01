@@ -534,6 +534,14 @@ describe("IosActionSubstrate", () => {
     expect(bare.error).toMatch(/URL SCHEME/);
   });
 
+  it("refuses to tap an element whose centre is off screen, and says to scroll", async () => {
+    const r = rig(screen(900));
+    const res = await r.actions.click({ target: { selector: "~checkout-submit" } });
+    expect(res.ok).toBe(false);
+    expect(res.error ?? "").toMatch(/off screen.*scroll/);
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
   it("scrolls down by dragging the content UP", async () => {
     // The inversion every touch surface has, and the one place a sign error would
     // silently scroll the wrong way.
@@ -543,6 +551,16 @@ describe("IosActionSubstrate", () => {
     const swipe = r.driver.dispatched[0]!.args as { from: NativePoint; to: NativePoint };
     expect(swipe.from.y).toBeGreaterThan(swipe.to.y);
     expect(swipe.from.x).toBe(swipe.to.x);
+  });
+
+  it.each([
+    { by: { y: 120 }, to: { x: 200, y: 280 } },
+    { by: { x: -50 }, to: { x: 250, y: 400 } },
+    { by: { y: 5000 }, to: { x: 200, y: 1 } },
+  ])("scrolls by the distance asked: $by", async ({ by, to }) => {
+    const r = rig();
+    await r.actions.scroll({ by });
+    expect(r.driver.dispatched[0]!.args).toMatchObject({ from: { x: 200, y: 400 }, to });
   });
 
   it("performs scroll-to-edge as bounded repeats and says so", async () => {

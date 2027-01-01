@@ -164,6 +164,14 @@ describe("runInActionWindow on a page that stops answering", () => {
     expect(elapsed).toBeLessThanOrEqual(windowMs(5_000, 400) + 10);
   });
 
+  it("lists a new tab that shares an open tab's URL, and only that one", async () => {
+    const { result } = await harness({
+      trees: [quiet, quiet],
+      opened: [new FakePage("https://a.example/", async () => "Twin")],
+    }).run();
+    expect(result.structure.newTabs).toEqual([{ url: "https://a.example/", title: "Twin" }]);
+  });
+
   it("lists a popup whose title never comes back, with an empty title", async () => {
     const { result } = await harness({
       trees: [quiet, quiet],

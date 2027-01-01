@@ -155,34 +155,73 @@ export async function fillChecked(
 
 /** Press a materialised key, the `fillChecked` counterpart. With a target the
  *  scoped key goes through the checked handle; a targetless press re-checks the
- *  focused frame's URL right before the keyboard dispatch. */
+ *  focused frame's URL right before the keyboard dispatch. An alias whose value
+ *  is longer than one character is not a key name, so it is typed. */
 export async function pressChecked(
   page: Page,
   loc: Locator | undefined,
-  mat: { value: string; bound?: BoundReceiver },
+  mat: { value: string; alias?: string; bound?: BoundReceiver },
   timeoutMs: number,
 ): Promise<void> {
+  const text = mat.alias !== undefined && mat.value.length > 1;
+  const opts = { timeout: timeoutMs };
   if (mat.bound) {
     const refused = await mat.bound.recheck();
     if (refused) throw new Error(refused);
-    if (mat.bound.handle) return mat.bound.handle.press(mat.value, { timeout: timeoutMs });
+    const handle = mat.bound.handle;
+    if (handle) {
+      return text ? typeSecret(() => handle.type(mat.value, opts)) : handle.press(mat.value, opts);
+    }
   }
-  if (loc) return loc.press(mat.value, { timeout: timeoutMs });
-  await page.keyboard.press(mat.value);
+  if (loc) {
+    return text
+      ? typeSecret(() => loc.pressSequentially(mat.value, opts))
+      : loc.press(mat.value, opts);
+  }
+  if (!text) return page.keyboard.press(mat.value);
+  await typeFocused(page, mat);
+}
+
+/** Type into whatever has focus. A scoped value goes one character at a time,
+ *  re-checking the focused frame before each, since focus can move meanwhile. */
+async function typeFocused(
+  page: Page,
+  mat: { value: string; bound?: BoundReceiver },
+): Promise<void> {
+  for (const chunk of mat.bound ? Array.from(mat.value) : [mat.value]) {
+    const refused = await mat.bound?.recheck();
+    if (refused) throw new Error(refused);
+    await typeSecret(() => page.keyboard.type(chunk));
+  }
+}
+
+/** Playwright's error text can quote what it was typing, so a failure is
+ *  replaced whole. */
+async function typeSecret(type: () => Promise<void>): Promise<void> {
+  try {
+    await type();
+  } catch (e) {
+    const why = e instanceof Error && e.name === "TimeoutError" ? "timed out" : "failed";
+    throw new Error(`typing the secret ${why}`);
+  }
 }
 
 /** The frame a targetless key press lands in: descend from the main frame
- *  through each focused `<iframe>` / `<frame>` owner element. */
+ *  through each focused `<iframe>` / `<frame>` owner element. Throws when the
+ *  focused frame cannot be reached, so an outer frame never stands in for it. */
 async function focusedFrame(page: Page): Promise<Frame> {
   let frame = page.mainFrame();
   for (let depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
     const owner = frame.locator("iframe:focus, frame:focus");
-    if ((await owner.count()) === 0) break;
+    if ((await owner.count()) === 0) return frame;
     const handle = await owner.first().elementHandle({ timeout: 1_000 });
     const child = await handle.contentFrame();
     await handle.dispose().catch(() => undefined);
-    if (!child) break;
+    if (!child) throw new Error("the focused child frame could not be resolved");
     frame = child;
+  }
+  if ((await frame.locator("iframe:focus, frame:focus").count()) > 0) {
+    throw new Error(`the focused frame is nested more than ${MAX_FRAME_DEPTH} levels deep`);
   }
   return frame;
 }

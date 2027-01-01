@@ -12,6 +12,7 @@ import {
   connectLinuxHelper,
   detectLinuxDisplaySession,
   LINUX_HELPER_ALLOWED_ENV,
+  removeLiveSockDirs,
   resolveVerifiedLinuxHelper,
   waitForSocketReady,
 } from "./connect-linux.js";
@@ -351,6 +352,7 @@ describe("connect-linux", () => {
       };
 
       const gracefulSignals: Array<NodeJS.Signals | number | undefined> = [];
+      let gracefulSockDir = "";
       const graceful = Object.assign(new EventEmitter(), {
         killed: false,
         exitCode: null as number | null,
@@ -365,15 +367,21 @@ describe("connect-linux", () => {
         ctx,
         arch: "x64",
         spawn: () => graceful as unknown as ChildProcess,
-        connectSocket: () => Promise.resolve(fakeHelper().transport),
+        connectSocket: (socketPath) => {
+          gracefulSockDir = dirname(socketPath);
+          return Promise.resolve(fakeHelper().transport);
+        },
       });
       await d1.close();
+      expect(existsSync(gracefulSockDir)).toBe(true);
       graceful.exitCode = 0;
       graceful.emit("exit", 0, null);
+      expect(existsSync(gracefulSockDir)).toBe(false);
       await vi.advanceTimersByTimeAsync(600);
       expect(gracefulSignals).toEqual(["SIGTERM"]);
 
       const stubbornSignals: Array<NodeJS.Signals | number | undefined> = [];
+      let stubbornSockDir = "";
       const stubborn = Object.assign(new EventEmitter(), {
         killed: false,
         exitCode: null as number | null,
@@ -388,13 +396,19 @@ describe("connect-linux", () => {
         ctx,
         arch: "x64",
         spawn: () => stubborn as unknown as ChildProcess,
-        connectSocket: () => Promise.resolve(fakeHelper().transport),
+        connectSocket: (socketPath) => {
+          stubbornSockDir = dirname(socketPath);
+          return Promise.resolve(fakeHelper().transport);
+        },
       });
       await d2.close();
       expect(stubbornSignals).toEqual(["SIGTERM"]);
+      expect(existsSync(stubbornSockDir)).toBe(true);
       await vi.advanceTimersByTimeAsync(500);
       expect(stubbornSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(existsSync(stubbornSockDir)).toBe(false);
 
+      let throwingSockDir = "";
       const throwingChild = Object.assign(new EventEmitter(), {
         killed: false,
         exitCode: null as number | null,
@@ -407,10 +421,63 @@ describe("connect-linux", () => {
         ctx,
         arch: "x64",
         spawn: () => throwingChild as unknown as ChildProcess,
-        connectSocket: () => Promise.resolve(fakeHelper().transport),
+        connectSocket: (socketPath) => {
+          throwingSockDir = dirname(socketPath);
+          return Promise.resolve(fakeHelper().transport);
+        },
       });
       await d3.close();
       expect(throwingChild.listenerCount("exit")).toBe(0);
+      expect(existsSync(throwingSockDir)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes socket directories synchronously on process exit, with one listener", async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = makeTempDir();
+      const bin = join(dir, "browxai-desktop-helper");
+      writeFileSync(bin, "binary");
+      if (process.platform !== "win32") chmodSync(bin, 0o755);
+      const ctx: HelperLayoutContext = {
+        env: {
+          [HELPER_PATH_ENV]: bin,
+          DISPLAY: ":99",
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus",
+        },
+        home: dir,
+        platform: "linux",
+        uid: testUid(),
+      };
+      const sockDirs: string[] = [];
+      const connect = () =>
+        connectLinuxHelper({
+          ctx,
+          arch: "x64",
+          // Ignores SIGTERM, so its directory waits for the grace timer.
+          spawn: () =>
+            Object.assign(new EventEmitter(), {
+              killed: false,
+              exitCode: null,
+              signalCode: null,
+              kill: () => true,
+            }) as unknown as ChildProcess,
+          connectSocket: (socketPath) => {
+            sockDirs.push(dirname(socketPath));
+            return Promise.resolve(fakeHelper().transport);
+          },
+        });
+      const closing = await connect();
+      await connect();
+      await closing.close();
+      expect(sockDirs.map((d) => existsSync(d))).toEqual([true, true]);
+      expect(process.listeners("exit").filter((l) => l === removeLiveSockDirs)).toHaveLength(1);
+
+      removeLiveSockDirs();
+      expect(sockDirs.map((d) => existsSync(d))).toEqual([false, false]);
+      await vi.advanceTimersByTimeAsync(600);
     } finally {
       vi.useRealTimers();
     }

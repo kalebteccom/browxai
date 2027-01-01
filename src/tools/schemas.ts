@@ -84,7 +84,7 @@ export const REF_OR_SELECTOR = {
     .max(256)
     .optional()
     .describe(
-      "Scope `selector` to this ref's subtree (from snapshot or find). Ignored when `ref` or `named` is set.",
+      "Scope `selector` to this ref's subtree (from snapshot or find). Ignored when `ref`, `named`, or `coords` is set.",
     ),
   coords: z
     .object({

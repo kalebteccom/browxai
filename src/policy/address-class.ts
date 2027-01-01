@@ -66,9 +66,13 @@ export function parseIpv4(host: string): Ipv4 | null {
   return [Math.floor(n / 2 ** 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
 }
 
+function stripMatchedBrackets(value: string): string {
+  return value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+}
+
 /** The eight 16-bit groups of an IPv6 literal (brackets and a zone id optional), or null. */
 export function parseIpv6(host: string): number[] | null {
-  const bare = host.replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  const bare = stripMatchedBrackets(host).replace(/%.*$/, "");
   if (!bare.includes(":")) return null;
   const halves = bare.split("::");
   if (halves.length > 2) return null;
@@ -192,14 +196,9 @@ function ipv6Class(g: number[], denyPrivate: boolean): AddressClass | null {
     : null;
 }
 
-/** A hostname as compared here: lowercase, brackets and trailing dots removed. */
+/** A hostname as compared here: lowercase, matched brackets and trailing dots removed. */
 export function normaliseHost(hostname: string): string {
-  return trimTrailingDots(
-    hostname
-      .trim()
-      .toLowerCase()
-      .replace(/^\[|\]$/g, ""),
-  );
+  return trimTrailingDots(stripMatchedBrackets(hostname.trim().toLowerCase()));
 }
 
 /** One spelling per address: dotted IPv4, eight lowercase hex IPv6 groups, or

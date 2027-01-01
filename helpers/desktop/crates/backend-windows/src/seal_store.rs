@@ -252,6 +252,15 @@ impl SealKeyStrength {
 /// Legacy [`SealAuthAlgorithm::EcdsaP256`] and
 /// [`SealAuthAlgorithm::RsaPkcs1Sha256`] (RSA-2048) remain accepted strictly
 /// for backward-compatible verification and unsealing of existing sealed stores.
+///
+/// Crypto-agility note: RSA-3072 PKCS#1 v1.5 is retained as the fallback for
+/// TPM 2.0 PCP compatibility without altering the envelope wire format or
+/// introducing unverified RSA-PSS PCP flags. Future post-quantum ML-DSA
+/// (FIPS 204) support should be added as a new enum variant together with
+/// cross-platform verifier and wire-format updates once Windows CNG/PCP
+/// hardware exposes it. Similarly, `<base>.wrap` prefers RSA-3072 and falls
+/// back to RSA-2048 only when older TPM 2.0 hardware rejects 3072-bit creation;
+/// the actual bit length is surfaced via `wrap_key_bits`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SealAuthAlgorithm {
     #[serde(rename = "ecdsa-p384")]
@@ -1241,6 +1250,11 @@ pub struct SealStoreWriteOutcome {
     /// `<base>.auth.g<k>` keys (`k < envelope.generation`) failed after commit.
     /// Subsequent writes retry deleting every `<base>.auth.g<k>` with `k < current_gen`.
     pub superseded_key_delete_warnings: Vec<String>,
+    /// RSA modulus bit length reported for the persisted `<base>.wrap` key
+    /// (`Some(3072)` or `Some(2048)` on the TPM CNG path, including TPM 2.0
+    /// RSA-2048 fallback; `None` on DPAPI fallback or if the PCP omits
+    /// `NCRYPT_LENGTH_PROPERTY` on an existing key).
+    pub wrap_key_bits: Option<u32>,
 }
 
 /// Outcome of evaluating a seal key store read against disk and TPM state.
@@ -1904,7 +1918,7 @@ pub mod win32_seal {
         prov: &ProvGuard,
         wrap_name: &str,
         owner_sid: Option<&str>,
-    ) -> Result<KeyGuard, SealStoreError> {
+    ) -> Result<(KeyGuard, Option<u32>), SealStoreError> {
         let key_wide = to_wide_nul(wrap_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
         // SAFETY: attempts to open existing persisted wrapping key (2048-bit or 3072-bit).
@@ -1918,12 +1932,15 @@ pub mod win32_seal {
             )
         };
         if opened.is_ok() {
-            return Ok(KeyGuard(key));
+            let guard = KeyGuard(key);
+            let bits = query_tpm_key_bits(guard.0);
+            return Ok((guard, bits));
         }
 
         // Prefer RSA-3072 OAEP wrapping key; fall back to RSA-2048 if older TPM 2.0
-        // hardware rejects 3072-bit key creation.
-        let (guard, _bits) = select_wrap_key_bit_length(|key_bits| {
+        // hardware rejects 3072-bit key creation. Surface the selected bit length
+        // to callers so RSA-2048 fallback is never silently hidden.
+        let (guard, bits) = select_wrap_key_bit_length(|key_bits| {
             let mut candidate = NCRYPT_KEY_HANDLE::default();
             // SAFETY: creates a new non-exportable RSA OAEP wrapping key in TPM PCP.
             unsafe {
@@ -1961,7 +1978,7 @@ pub mod win32_seal {
                 .map_err(|_| SealStoreError::ProviderUnavailable)?;
             Ok(guard)
         })?;
-        Ok(guard)
+        Ok((guard, Some(bits)))
     }
 
     fn create_tpm_auth_key(
@@ -2396,6 +2413,17 @@ pub mod win32_seal {
             .and_then(|(_, auth_name)| open_tpm_key_silent_optional(&prov, &auth_name))
             .and_then(|k| key_dacl_contains_sid(k.0, &pkg.package_sid));
         classify_key_acl_posture_from_key_dacl(Some(&pkg.package_sid), wrap_has_pkg, auth_has_pkg)
+    }
+
+    /// Query the persisted `<pinned_cng_base_name>.wrap` RSA modulus bit length
+    /// (for example `Some(3072)` or `Some(2048)` on TPM 2.0 fallback) without
+    /// creating a key. Returns `None` if the TPM provider or wrapping key cannot
+    /// be opened or omits `NCRYPT_LENGTH_PROPERTY`.
+    pub fn detect_wrap_key_bits_for_family(pinned_cng_base_name: &str) -> Option<u32> {
+        let prov = open_tpm_provider().ok()?;
+        let wrap_name = cng_wrap_key_name(pinned_cng_base_name);
+        let key = open_tpm_key_silent_optional(&prov, &wrap_name)?;
+        query_tpm_key_bits(key.0)
     }
 
     /// When running packaged with MSIX package identity, apply the protected CNG
@@ -2955,7 +2983,7 @@ pub mod win32_seal {
     pub fn cng_ksp_wrap_key(base_name: &str, plaintext: &[u8]) -> Result<Vec<u8>, SealStoreError> {
         let prov = open_tpm_provider()?;
         let wrap_name = cng_wrap_key_name(base_name);
-        let key = open_or_create_tpm_wrap_key(&prov, &wrap_name, None)?;
+        let (key, _wrap_key_bits) = open_or_create_tpm_wrap_key(&prov, &wrap_name, None)?;
         cng_ksp_wrap_with_key(key.0, plaintext)
     }
 
@@ -3619,7 +3647,8 @@ pub mod win32_seal {
                     sorted_union_permabans(&[&prior_mirror_bans, &last_good_permaban]);
 
                 let wrap_name = cng_wrap_key_name(pinned_cng_base_name);
-                let wrap_key = open_or_create_tpm_wrap_key(&prov, &wrap_name, Some(owner_sid))?;
+                let (wrap_key, wrap_key_bits) =
+                    open_or_create_tpm_wrap_key(&prov, &wrap_name, Some(owner_sid))?;
 
                 let auth_name = cng_auth_key_name(pinned_cng_base_name, generation);
                 let (auth_key, auth_alg, effective_up) =
@@ -3692,6 +3721,7 @@ pub mod win32_seal {
                     envelope,
                     strength: SealKeyStrength::CngKsp,
                     superseded_key_delete_warnings: warnings,
+                    wrap_key_bits,
                 })
             }
             TpmProbeResult::Absent => {
@@ -3752,6 +3782,7 @@ pub mod win32_seal {
                     envelope,
                     strength: SealKeyStrength::DpapiFallback,
                     superseded_key_delete_warnings: Vec::new(),
+                    wrap_key_bits: None,
                 })
             }
         }

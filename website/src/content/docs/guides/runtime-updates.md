@@ -11,7 +11,7 @@ update installs the new release next to the old one, checks it, and only then po
 the launcher at it. The next time a client starts browxai, it gets the new version.
 
 ```text
-browxai runtime install  [--dir PATH] [--channel latest|next] [--no-agent] [--link] [--write-client-config] [--profile-dir DIR]...
+browxai runtime install  [--dir PATH] [--channel latest|next] [--no-agent] [--link] [--write-client-config] [--profile-dir DIR]... [--verbose]
 browxai runtime update   [--check] [--version V] [--allow-major] [--now] [--auto]
 browxai runtime status   [--json]
 browxai runtime notes    [V]
@@ -37,10 +37,10 @@ npx -y browxai runtime install
 `BROWX_RUNTIME_DIR` names another), records the absolute path of the `node` it runs
 on, writes the launcher at `<runtime>/bin/browxai`, then installs the newest release
 of the channel the way `update` does. Then it installs the background job, unless you
-pass `--no-agent`, and prints the client entries to use. With `--link` it also puts
-the launcher on your `PATH` (see [A link to the launcher](#a-link-to-the-launcher)).
-When that first install fails a check, it exits 1, leaves no current version and
-installs no job.
+pass `--no-agent`, and prints the client entries to use. With `--link` it also puts the launcher on your `PATH` (see [A link to the
+launcher](#a-link-to-the-launcher)). Pass `--verbose` to also print the runtime
+folder, launcher, and `node` paths. When that first install fails a check, it
+exits 1, leaves no current version and installs no job.
 
 The directory looks like this:
 

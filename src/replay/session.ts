@@ -25,7 +25,7 @@ import {
   type CaptureTier,
   type ReplayManifest,
 } from "./schema.js";
-import { Redactor, redactEvent } from "./redact.js";
+import { DEFAULT_DROPPED_HEADERS, Redactor, redactEvent } from "./redact.js";
 import { remaskAssetStore, remaskEventLogFile, remaskEventLogStream } from "./remask.js";
 import {
   actionCallEvent,
@@ -153,8 +153,9 @@ export class ReplaySession {
     const jsonlRel = artifactRel.replace(REPLAY_ARTIFACT_EXT, ".jsonl");
     const clockOrigin = Date.now();
     const clock = createClock(clockOrigin);
+    // The caller's header names add to the default list.
     const redactor = new Redactor({
-      headers: opts.redaction?.headers,
+      headers: [...DEFAULT_DROPPED_HEADERS, ...(opts.redaction?.headers ?? [])],
       bodyPaths: opts.redaction?.bodyPaths,
       secrets: this.entry.secrets,
     });
