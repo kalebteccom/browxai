@@ -182,7 +182,7 @@ Reproducibility covers two layers:
 Every filename, URL, checksum format, and attestation parameter matches the constants pinned in `scripts/install.sh`:
 
 ```sh
-DEFAULT_VERSION="0.37.0"
+DEFAULT_VERSION="0.28.0" # stamped to <VERSION> by stage-installer.sh
 RELEASE_ORIGIN="https://github.com/kalebteccom/browxai/releases/download"
 ARTIFACT_PREFIX="browxai"
 ARTIFACT_EXT="tar.gz"

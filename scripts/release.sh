@@ -21,6 +21,9 @@ die() {
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 
 PKG_VERSION="$(node -p "require('./package.json').version")"
+case "$PKG_VERSION" in
+  *$'\n'*) die "package.json version must not contain a newline" ;;
+esac
 printf '%s' "$PKG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
   die "package.json version '$PKG_VERSION' is not strict semver (expected X.Y.Z or X.Y.Z-prerelease)"
 TAG="${1:-v$PKG_VERSION}"
@@ -49,9 +52,11 @@ git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && TAG_
 
 if [ "$TAG_LOCAL" = true ] || [ "$TAG_REMOTE" = true ]; then
   PKG_NAME="$(node -p "require('./package.json').name")"
-  if view_out="$(npm view "$PKG_NAME@$PKG_VERSION" version 2>&1)" && [ -n "$view_out" ]; then
+  view_rc=0
+  view_out="$(npm view "$PKG_NAME@$PKG_VERSION" version 2>&1)" || view_rc=$?
+  if [ "$view_rc" -eq 0 ] && printf '%s\n' "$view_out" | grep -qxF "$PKG_VERSION"; then
     die "$PKG_NAME@$PKG_VERSION is already published — bump the version, never retag a released one"
-  elif ! printf '%s\n' "$view_out" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
+  elif [ "$view_rc" -ne 0 ] && ! printf '%s\n' "$view_out" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
     die "registry existence check failed for $PKG_NAME@$PKG_VERSION: $view_out"
   fi
   printf '\033[33mtag %s exists but %s@%s is NOT on the registry — the previous run never published.\033[0m\n' \

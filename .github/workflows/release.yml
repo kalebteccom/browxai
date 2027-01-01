@@ -66,6 +66,12 @@ jobs:
       - name: Check the tag is strict semver
         run: |
           set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            *$'\n'*)
+              echo "tag contains a newline" >&2
+              exit 1
+              ;;
+          esac
           if ! printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "tag ${GITHUB_REF_NAME} is not strict semver (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
             exit 1
@@ -134,6 +140,7 @@ jobs:
           set -euo pipefail
           log_dir="$(mktemp -d "${RUNNER_TEMP}/keystone-shards.XXXXXX")"
           trap 'rm -rf "${log_dir}"' EXIT
+          declare -a all_shards=()
           for shard in 1 2 3 4; do
             list="$(node scripts/keystone-shard.mjs "${shard}" --count 4)"
             if [ -z "${list}" ]; then
@@ -141,9 +148,9 @@ jobs:
               exit 1
             fi
             printf '%s\n' "${list}" > "${log_dir}/shard-${shard}.list"
+            all_shards+=("${shard}")
           done
           MAX_PARALLEL=2
-          all_shards=(1 2 3 4)
           shard_pids=()
           run_shard() {
             local shard="$1"
@@ -490,10 +497,12 @@ jobs:
             # Registry existence check: E404 means "not published yet" →
             # publish. Any other failure (registry outage, auth hiccup) is
             # surfaced loudly rather than risking a duplicate-publish error.
-            if out="$(npm view "${name}@${version}" version 2>&1)" && [ -n "${out}" ]; then
+            view_rc=0
+            out="$(npm view "${name}@${version}" version 2>&1)" || view_rc=$?
+            if [ "${view_rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -qxF "${version}"; then
               echo "skip ${name}@${version} — already on the registry"
               continue
-            elif ! printf '%s\n' "${out}" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
+            elif [ "${view_rc}" -ne 0 ] && ! printf '%s\n' "${out}" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
               echo "registry existence check failed for ${name}@${version}:" >&2
               printf '%s\n' "${out}" >&2
               exit 1
@@ -559,6 +568,12 @@ jobs:
       - name: Check the tag is strict semver
         run: |
           set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            *$'\n'*)
+              echo "tag contains a newline" >&2
+              exit 1
+              ;;
+          esac
           if ! printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "tag ${GITHUB_REF_NAME} is not strict semver (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
             exit 1
@@ -658,9 +673,9 @@ jobs:
             "browxai-${v}-linux-x64.tar.gz.sha256" \
             "install.sh" \
             "install.sh.sha256")"
-          if [ "$(ls -1 | LC_ALL=C sort)" != "${expected}" ]; then
+          if [ "$(ls -1A | LC_ALL=C sort)" != "${expected}" ]; then
             echo "release-linux/ does not hold exactly the expected files:" >&2
-            ls -1 >&2
+            ls -1A >&2
             exit 1
           fi
           for f in "browxai-${v}-linux-x64.tar.gz" "browxai-${v}-linux-arm64.tar.gz" install.sh; do
@@ -723,6 +738,10 @@ jobs:
         run: |
           set -euo pipefail
           cd release-linux
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "the attested files contain unexpected symlinks" >&2
+            exit 1
+          fi
           actual="$(find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
           if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
             echo "the files differ from the ones the attest job recorded" >&2

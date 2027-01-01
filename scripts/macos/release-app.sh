@@ -123,6 +123,15 @@ esac
 case "$KEYCHAIN_PROFILE" in
   *"<"* | *">"*) die "BROWXAI_NOTARY_KEYCHAIN_PROFILE still holds a placeholder" ;;
 esac
+case "$TEAM_ID" in
+  *$'\n'*) die "BROWXAI_APPLE_TEAM_ID must not contain a newline" ;;
+esac
+case "$VERSION" in
+  *$'\n'*) die "version must not contain a newline" ;;
+esac
+case "$HELPER_ID" in
+  *$'\n'*) die "BROWXAI_CLOUD_HELPER_IDENTIFIER must not contain a newline" ;;
+esac
 printf '%s' "$TEAM_ID" | grep -Eq '^[A-Z0-9]{10}$' || die "BROWXAI_APPLE_TEAM_ID must be 10 uppercase letters and digits"
 printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || die "version must look like 1.2.3"
 printf '%s' "$HELPER_ID" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || die "BROWXAI_CLOUD_HELPER_IDENTIFIER has invalid characters"
@@ -243,7 +252,7 @@ if [ -n "$HELPER_SRC" ] || [ -n "$HELPER_SHA" ]; then
   printf '%s' "$HELPER_SHA" | grep -Eq '^[0-9a-fA-F]{64}$' || die "BROWXAI_CLOUD_HELPER_SHA256 must be 64 hex characters"
   [ -f "$HELPER_SRC" ] && [ ! -L "$HELPER_SRC" ] || die "BROWXAI_CLOUD_HELPER must be a regular file, not a link: $HELPER_SRC"
   expected_sha="$(printf '%s' "$HELPER_SHA" | tr 'A-F' 'a-f')"
-  [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ] || die "the input app has no executable Contents/Resources/bin/browxai-cloud wrapper, which puts the helper on PATH"
+  [ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ] || die "the input app has no executable Contents/Resources/bin/browxai-cloud wrapper, which puts the helper on PATH"
   [ ! -e "$APP_IN/Contents/Helpers/browxai-cloud" ] || die "the input app already has Contents/Helpers/browxai-cloud. The script adds the helper itself."
 fi
 

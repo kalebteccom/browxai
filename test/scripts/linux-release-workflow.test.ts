@@ -83,6 +83,9 @@ describe("release.yml Linux jobs", () => {
       "manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
     );
     expect(job("attest-linux-release")).toContain("name: linux-attested");
+    expect(job("attest-linux-release")).toContain('if [ "$(ls -1A | LC_ALL=C sort)" != "${expected}" ]; then');
+    expect(job("attest-linux-release")).toContain("ls -1A >&2");
+    expect(job("attest-linux-release")).not.toMatch(/ls -1(?!A)/);
     expect(job("attest-linux-release")).toContain('grep -qxF "DEFAULT_VERSION=\\"${v}\\""');
     expect(job("attest-linux-release")).toContain(
       'grep -qxF "DEFAULT_SHA256_$(printf \'%s\' "${arch}" | tr a-z A-Z)=\\"${want}\\""',
@@ -97,9 +100,12 @@ describe("release.yml Linux jobs", () => {
     expect(text).toContain(
       "EXPECTED_MANIFEST: ${{ needs.attest-linux-release.outputs.manifest-sha256 }}",
     );
-    expect(text).toContain(
+    const pubSymlink = text.indexOf("find . -type l -print -quit");
+    const pubManifest = text.indexOf(
       "find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum",
     );
+    expect(pubSymlink).toBeGreaterThan(0);
+    expect(pubManifest).toBeGreaterThan(pubSymlink);
     expect(text).not.toContain("sha256sum -- *");
     expect(text).toContain("sha256sum -c");
     // The manifest check comes before the upload step.

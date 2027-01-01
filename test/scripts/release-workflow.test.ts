@@ -51,6 +51,9 @@ describe("release workflow keystone gate", () => {
     const build = jobText(yaml, "build");
     expect(build).toMatch(/^ {10}for shard in 1 2 3 4; do$/m);
     expect(build).toContain('list="$(node scripts/keystone-shard.mjs "${shard}" --count 4)"');
+    expect(build).toContain("declare -a all_shards=()");
+    expect(build).toContain('all_shards+=("${shard}")');
+    expect(build).not.toContain("all_shards=(1 2 3 4)");
     expect(build).toContain("MAX_PARALLEL=2");
     expect(build).toContain('TMPDIR="${log_dir}/tmp-${shard}" BROWX_REQUIRE_BROWSER=1 \\');
     expect(build).toContain(
@@ -83,6 +86,7 @@ describe("release workflow tag check", () => {
     const text = jobText(yaml, "check-tag");
     expect(text).toContain("fetch-depth: 0");
     expect(text).toContain("git merge-base --is-ancestor HEAD refs/remotes/origin/main");
+    expect(text).toContain("*$'\\n'*)");
     expect(text).toContain("grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$'");
     expect(text).toContain('if [ "${version}" != "${GITHUB_REF_NAME#v}" ]; then');
     expect(needs(yaml, "build")).toEqual(["check-tag"]);
@@ -180,6 +184,8 @@ describe("release workflow prerelease rule", () => {
     expect(plugins).toContain("npm publish --provenance --access public --ignore-scripts");
     expect(plugins).toContain('[ -d "${dir}" ] && [ -f "${dir}/package.json" ] || continue');
     expect(plugins).toContain('process.argv[1] + "/package.json"');
+    expect(plugins).toContain("view_rc=0");
+    expect(plugins).toContain('grep -qxF "${version}"');
     expect(plugins).toContain('grep -qE "(npm (error|ERR!) code E404|404 Not Found)"');
   });
 });

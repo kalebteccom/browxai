@@ -43,7 +43,13 @@ describe("scripts/macos/release-app.sh", () => {
 
   it("hardens umask, input validation, symlink probes, signing verification, notarization, and zip checks", () => {
     expect(script).toMatch(/^umask 022$/m);
+    expect(script).toContain('case "$TEAM_ID" in\n  *$\'\\n\'*)');
+    expect(script).toContain('case "$VERSION" in\n  *$\'\\n\'*)');
+    expect(script).toContain('case "$HELPER_ID" in\n  *$\'\\n\'*)');
     expect(script).toContain("grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'");
+    expect(script).toContain(
+      '[ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ]',
+    );
     expect(script).toContain('while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do');
     expect(script).toContain('WANT_ID="$want" awk');
     expect(script).toContain('ENVIRON["WANT_ID"]');
