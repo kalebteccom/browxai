@@ -316,6 +316,9 @@ function Assert-RegularFileTargetIfExists([string]$TargetPath, [string]$Label) {
 }
 
 function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label, [bool]$ForSignTool = $false) {
+  if ($null -eq $ArgList) {
+    return
+  }
   $items = @($ArgList)
   if ($items.Count -eq 0) {
     return
@@ -331,17 +334,34 @@ function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label, [bool]$Fo
     if ($arg -match '(?i)^(?:/|--?)t(?:$|[:=])') {
       Fail "$Label must not use legacy Authenticode SHA-1 timestamp flag '/t'. RFC 3161 '/tr <https-url> /td SHA256' is enforced."
     }
-    if ($arg -match '(?i)^(?:/|--?)(?:fd|td|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)(?:$|[:=])') {
-      Fail "$Label must not override enforced '/fd SHA256' or '/td SHA256' digest/hash/algorithm flags."
-    }
-    if ($ForSignTool -and $arg -match '(?i)^(?:/|--?)(?:tr|sha1|f|a|n|s|sm)(?:$|[:=])') {
-      Fail "$Label must not override enforced signtool cert-selection or timestamp flags ('$arg')."
+    if ($ForSignTool) {
+      if ($arg -match '(?i)^(?:/|--?)(?:fd|td|h|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)(?:$|[:=])') {
+        Fail "$Label must not override enforced '/fd SHA256' or '/td SHA256' digest/hash/algorithm flags."
+      }
+      if ($arg -match '(?i)^(?:/|--?)(?:tr|sha1|f|a|n|s|sm)(?:$|[:=])') {
+        Fail "$Label must not override enforced signtool cert-selection or timestamp flags ('$arg')."
+      }
+    } else {
+      if ($arg -match '(?i)^(?:/|--?)(?:fd|td|h|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)[:=](.+)$') {
+        $algValue = $Matches[1].Trim()
+        if ($algValue -notmatch '(?i)^sha-?(?:256|384|512)$') {
+          Fail "$Label specifies a weak or unsupported hash algorithm ('$arg'; SHA-256/384/512 required)."
+        }
+      } elseif ($arg -match '(?i)^(?:/|--?)(?:fd|td|h|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)$') {
+        if (($i + 1) -ge $items.Count) {
+          Fail "$Label flag '$arg' is missing its required SHA-256/384/512 algorithm value."
+        }
+        $nextValue = $items[$i + 1]
+        if ($null -eq $nextValue -or (Test-ControlChars $nextValue) -or $nextValue.Trim() -notmatch '(?i)^sha-?(?:256|384|512)$') {
+          Fail "$Label flag '$arg' requires a strong SHA-256/384/512 algorithm value (got '$nextValue')."
+        }
+      }
     }
     if ($arg -match '(?i)http://') {
       Fail "$Label must not pass plain http:// URLs."
     }
-    if ($arg -match '(?i)^(?:sha-?1|md5)$' -and $i -gt 0 -and $items[$i - 1] -match '(?i)(?:digest|hash|alg|fd|td)') {
-      Fail "$Label attempts to specify a weak hash algorithm (SHA-1/MD5)."
+    if ($arg -match '(?i)^(?:sha-?1|md[245]|sha-?224)$' -and $i -gt 0 -and $items[$i - 1] -match '(?i)(?:digest|hash|alg|fd|td|h)$') {
+      Fail "$Label attempts to specify a weak hash algorithm (SHA-1/MD5/SHA-224)."
     }
   }
 }
@@ -616,6 +636,7 @@ Assert-RegularFileTargetIfExists -TargetPath $signedShaPath -Label "SHA-256 side
 
 $verified = $false
 $stagedCopyCreated = $false
+$sidecarWritten = $false
 $selectedLeafSha256 = $null
 try {
   Copy-Item -LiteralPath $resolvedInputExe -Destination $signedPath -Force
@@ -755,6 +776,7 @@ try {
 
   # 6. Write sidecar SHA-256 digest file outside repo tree
   Assert-RegularFileTargetIfExists -TargetPath $signedShaPath -Label "SHA-256 sidecar"
+  $sidecarWritten = $true
   [System.IO.File]::WriteAllText($signedShaPath, "$signedSha  $SignedAssetName`n", [System.Text.UTF8Encoding]::new($false))
   $verified = $true
 
@@ -810,6 +832,8 @@ try {
     if (Test-Path -LiteralPath $signedPath -PathType Leaf) {
       Remove-Item -LiteralPath $signedPath -Force -ErrorAction SilentlyContinue
     }
+  }
+  if (-not $verified -and $sidecarWritten) {
     if (Test-Path -LiteralPath $signedShaPath -PathType Leaf) {
       Remove-Item -LiteralPath $signedShaPath -Force -ErrorAction SilentlyContinue
     }
