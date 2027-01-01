@@ -161,6 +161,66 @@ BROWX_ATTACH_CDP=http://127.0.0.1:9333
 You also need `byob-attach` in `BROWX_CAPABILITIES`. That port has no
 authentication while the app runs, and the app holds a logged-in session.
 
+## `confirm-denied`
+
+A person denied a confirmation hook, or did not answer before its timeout. Do
+not retry the same call in a loop: ask the person before proceeding, or inspect
+`BROWX_CONFIRM_REQUIRED` if the hook should not fire in this environment.
+
+## `navigation-scheme`
+
+`navigate` refused a URL scheme. By default it opens `http:`, `https:`,
+`about:blank` and `data:`. A `file:` URL needs `file-io` and a workspace path,
+`javascript:` needs `eval`, and extension pages (`chrome-extension:`,
+`moz-extension:`) need `extensions` (adding `file`, `javascript`,
+`chrome-extension`, or `moz-extension` to `BROWX_NAVIGATE_EXTRA_SCHEMES` stops
+the server at start). Any other scheme needs to be listed in
+`BROWX_NAVIGATE_EXTRA_SCHEMES` before the server starts.
+
+## `egress`
+
+```text
+egress-guard: refused http://169.254.169.254/...
+```
+
+The egress guard blocked the requested URL, a redirect hop, or a page request.
+Cloud-metadata and link-local addresses are always refused. When
+`BROWX_DENY_PRIVATE_NETWORK=1`, loopback, RFC 1918, CGNAT and unique-local
+addresses (and unresolvable names) are refused too. Allow a specific host with
+`BROWX_EGRESS_ALLOW_HOSTS`, or unset `BROWX_DENY_PRIVATE_NETWORK` on a local
+development machine where the agent tests `localhost`.
+
+## `human-prompt-pending`
+
+An `await_human` prompt is still open on this session, so input, navigation and
+script tools are paused while read tools keep working. Wait for the person to
+answer or cancel from DevTools, the in-page panel, or the operator app.
+
+## `session-dead`
+
+```text
+session-dead: session "default" is no longer alive ...
+```
+
+The browser disconnected, the context closed unexpectedly, or an extension
+relaunch failed. Call `close_session` then `open_session`, or call
+`open_session` directly to replace the dead session.
+
+## `windows-app-helper-missing`
+
+`windows-app` sessions refuse until a signed Windows desktop helper ships and is
+reachable on the named pipe. Browser sessions on Windows still work. See
+[Windows](/guides/windows/).
+
+## `desktop-app-prompt-busy` and `desktop-app-prompt-cooldown`
+
+- `desktop-app-prompt-busy`: another desktop approval prompt is already pending
+  in this daemon. Wait for that prompt to finish before opening another app.
+- `desktop-app-prompt-cooldown`: the same app was denied three times within 10
+  minutes, so prompts for it are blocked for 10 minutes. Wait out the cooldown,
+  or add the app to **Apps that open without asking** (or `BROWX_DESKTOP_APPS`)
+  if it should open without prompting.
+
 ## A site shows a challenge page
 
 browxai does not defeat or spoof bot detection, so it cannot clear the

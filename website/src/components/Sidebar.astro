@@ -3,12 +3,17 @@
 // bottom (the surrounding .sidebar-content is made a flex column in brand-docs.css,
 // so the link sits at the bottom via margin-top: auto).
 import Default from "@astrojs/starlight/components/Sidebar.astro";
+
+const isEs = Astro.locals.starlightRoute?.lang === "es";
+const srNote = isEs
+  ? " (texto plano, se abre en una pestaña nueva)"
+  : " (plain text, opens in a new tab)";
 ---
 
 <Default><slot /></Default>
 
 <a class="browx-sidebar-llms" href="/llms.txt" target="_blank" rel="noopener">
-  <span>llms.txt<span class="sr-only"> (plain text, opens in a new tab)</span></span>
+  <span>llms.txt<span class="sr-only">{srNote}</span></span>
   <svg
     width="12"
     height="12"

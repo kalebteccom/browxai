@@ -4,13 +4,13 @@ Ordered checklist for the v1.0 public flip. Open a tracking issue for each item;
 
 ## Pre-flight: governance + multi-harness pointers
 
-- [ ] `AGENTS.md`, `CLAUDE.md` pointer, `.cursor/`, `.codex/`, `.agents/`
-- [ ] `docs/ai-context/` subtree complete
-- [ ] `SECURITY.md`, `CODE_OF_CONDUCT.md`, `MAINTAINERS.md`, `CONTRIBUTING.md`, `RELEASING.md`
-- [ ] `docs/plugin-governance.md`, `docs/security-best-practices-for-adopters.md`
-- [ ] Per-plugin `LICENSE` files + `"author"` fields in plugin `package.json`
-- [ ] `THIRD_PARTY_NOTICES.md` regenerated from current `pnpm-lock.yaml`
-- [ ] Prettier, ESLint, `.githooks/`, `.woodpecker/`, `release.yml`, CODEOWNERS, Dependabot config
+- [x] `AGENTS.md`, `CLAUDE.md` pointer, `.cursor/`, `.codex/`, `.agents/`
+- [x] `docs/ai-context/` subtree complete
+- [x] `SECURITY.md`, `CODE_OF_CONDUCT.md`, `MAINTAINERS.md`, `CONTRIBUTING.md`, `RELEASING.md`
+- [x] `docs/plugin-governance.md`, `docs/security-best-practices-for-adopters.md`
+- [x] Per-plugin `LICENSE` files + `"author"` fields in plugin `package.json` (`example`, `excalidraw`, `figma`, `tldraw`)
+- [ ] `THIRD_PARTY_NOTICES.md` regenerated from current `pnpm-lock.yaml` (last updated 2026-09-14; `pnpm-lock.yaml` updated 2026-12-25)
+- [x] Prettier (`.prettierrc.json`), ESLint (`eslint.config.js`), `.githooks/`, `.woodpecker/`, `.github/workflows/release.yml`, `.github/CODEOWNERS`, `.github/dependabot.yml`
 
 ## Pre-flight: security baseline + lint convergence
 
@@ -57,14 +57,13 @@ Netlify (config in `netlify.toml`). The published pages for the canonical docs
 are generated from `docs/*.md` at build time by `website/scripts/sync-docs.mjs`;
 `docs/` stays the single source of truth.
 
-1. Create the Netlify site from the `kalebteccom/browxai` repo. `netlify.toml`
-   already declares the build:
+1. The Netlify site is already configured (`netlify.toml` declares the build, and `package.json` `docs:deploy` targets site ID `e8f35a91-ef1f-422b-996f-e4ea42a35d8d`):
    - Command: `pnpm --filter @browxai/website rebuild esbuild sharp && pnpm --filter @browxai/website build`
    - Publish: `website/dist`. Node 26 (`NODE_VERSION` in `netlify.toml`); pnpm via the root `packageManager` field.
    - For a private repo, grant Netlify's GitHub app read access, or do a manual
-     deploy of the prebuilt output: `netlify deploy --prod --dir=website/dist`.
+     deploy of the prebuilt output via `pnpm docs:deploy`.
 2. Trigger a deploy and confirm it is green. The build runs the link
-   validator and Pagefind - the same gates as local.
+   validator and Pagefind, the same gates as local.
 3. Add the custom domain (Netlify -> Domain management): set `browxai.com` as the
    primary domain and add `www.browxai.com`; Netlify auto-redirects www -> apex.
 4. Point DNS for `browxai.com`:

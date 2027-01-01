@@ -89,6 +89,7 @@
 .browx-404-code {
   font-family: var(--browx-font-display);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   font-size: clamp(5rem, 18vw, 9rem);
   line-height: 1;
   letter-spacing: -0.04em;
@@ -115,6 +116,7 @@
   border-top: 1px solid var(--sl-color-hairline-shade);
   text-align: center;
   font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
   color: var(--sl-color-gray-3);
 }
 .browx-credit a {
@@ -122,14 +124,15 @@
   align-items: center;
   min-height: var(--browx-tap);
   color: var(--sl-color-text-accent);
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
 .browx-credit a:hover {
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 .browx-credit a:active {
   color: var(--sl-color-accent-high);
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 .browx-credit .maker {
   display: inline-flex;

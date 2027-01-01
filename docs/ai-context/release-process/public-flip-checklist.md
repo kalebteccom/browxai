@@ -19,7 +19,7 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 ## 1. Pre-flip code-state verification
 
 - [ ] `pnpm lint`: 0 errors, 0 warnings
-- [ ] `pnpm test`: 1602/1602 passing
+- [ ] `pnpm test`: all tests passing (run on the release commit; do not rely on an older cached count)
 - [ ] `pnpm build`: clean
 - [ ] `zizmor --persona=auditor --min-severity=high .github/workflows/`:
       0 high-severity findings
@@ -27,12 +27,14 @@ Cross-references used throughout, worth keeping open on a second screen next to 
       merged to `main`
 - [ ] `CHANGELOG.md` `## Unreleased` matches what is about to release (no
       stale entries, no missing ones)
-- [ ] All governance docs present and final-reviewed: `AGENTS.md`,
-      `SECURITY.md`, `CONTRIBUTING.md`, `RELEASING.md`, `MAINTAINERS.md`,
-      `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md`
-- [ ] Root `package.json` + 4 plugin `package.json` files bumped to the
-      publish target (default: `0.7.1` for the stub rehearsal, `1.0.0-rc.0`
-      for the first real RC)
+- [ ] All governance docs present and final-reviewed (all files exist on disk;
+      `THIRD_PARTY_NOTICES.md` was last updated 2026-09-14 while `pnpm-lock.yaml`
+      changed 2026-12-25, so regenerate and re-review before flipping):
+      `AGENTS.md`, `SECURITY.md`, `CONTRIBUTING.md`, `RELEASING.md`,
+      `MAINTAINERS.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md`
+- [ ] Root `package.json` (currently `0.37.0`) + 4 plugin `package.json` files
+      set to the publish target (for example `1.0.0-rc.0` for the first RC,
+      then `1.0.0`)
 
 ## 2. Pre-flip git-history scrub
 
@@ -62,8 +64,9 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 - [ ] Settings → Actions → General → Workflow permissions →
       "Read repository contents and packages permissions" +
       **uncheck** "Allow GitHub Actions to create and approve pull requests"
-- [ ] Settings → Pages → configure if the docs site goes live now
-      (see `.github/workflows/docs.yml` setup)
+- [ ] Settings → Pages: not used. The docs site deploys via Netlify
+      (`netlify.toml`, `pnpm docs:deploy`). The former `.github/workflows/docs.yml`
+      workflow was removed.
 
 ## 4. npm Trusted Publisher binding (5 packages)
 
@@ -82,10 +85,9 @@ Cross-references used throughout, worth keeping open on a second screen next to 
   - Workflow filename: `release.yml`
   - Environment name: `release`
 
-<!-- TODO: the exact npm web UI navigation path for "pending publishers" is
-     unverified at the time of writing. Owner should screenshot the path
-     during flip and feed the captures back into this doc for future
-     projects. -->
+- Note: the exact npm web UI navigation path for "pending publishers" is
+  unverified at the time of writing. Capture screenshots during flip and feed
+  them back into this doc for future projects.
 
 ## 5. First OIDC publish (rehearsal or real)
 
@@ -109,8 +111,9 @@ Full release ritual + Changesets handling for plugins:
 
 - [ ] For each of the 5 published packages: npm web → package → Settings →
       **"Require 2FA and disallow tokens"** → ON
-- [ ] If this was a **stub** publish (e.g. `0.7.1` placeholder), deprecate
-      each: `npm deprecate <name>@<version> "Pre-release stub. Use v1.x."`
+- [ ] If this was a **pre-release / RC** publish (e.g. `1.0.0-rc.0`), tag it
+      under `next` or deprecate it after `1.0.0` ships:
+      `npm deprecate <name>@<version> "Pre-release build. Use v1.x."`
 - [ ] Verify provenance attestation for each:
       `npm view <name> --json | jq .dist.attestations`
 - [ ] Verify the Sigstore transparency log shows the publish event
@@ -126,10 +129,9 @@ Full release ritual + Changesets handling for plugins:
 - [ ] [`docs/security-best-practices-for-adopters.md`](../../security-best-practices-for-adopters.md)
       linked from `README.md`
 - [ ] `AGENTS.md` discoverable for AI-driven contributors
-- [ ] Issue templates exist (`.github/ISSUE_TEMPLATE/`), or you explicitly
-      note they don't yet (candidate for a post-flip follow-up)
-- [ ] PR template exists (`.github/PULL_REQUEST_TEMPLATE.md`), or you note
-      that it doesn't yet
+- [x] Issue templates exist (`.github/ISSUE_TEMPLATE/bug_report.md`,
+      `.github/ISSUE_TEMPLATE/feature_request.md`)
+- [x] PR template exists (`.github/PULL_REQUEST_TEMPLATE.md`)
 
 ## 8. Rollback plan
 

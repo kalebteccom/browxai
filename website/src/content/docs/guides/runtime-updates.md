@@ -431,8 +431,11 @@ names.
 
 ### Check for updates in the app
 
-Settings, Updates, has Check for Updates..., which asks GitHub for the latest
-release and says one thing:
+Settings, Updates, has **Check for updates automatically** and **Check for
+Updates...**. When automatic checks are on, Browxai asks GitHub once a day
+whether a newer version exists and sends nothing about you; when off, it makes
+no update request until you press **Check for Updates...**. A manual check asks
+GitHub for the latest release and says one thing:
 
 - the app is up to date, with its version and when it last checked;
 - a newer version is available, with its version, its release date and its notes

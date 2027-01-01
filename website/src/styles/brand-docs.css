@@ -21,7 +21,7 @@
 /* Section labels: small, quiet, sentence case. */
 #starlight__sidebar .group-label .large {
   font-family: var(--browx-font-body);
-  font-size: 0.7rem;
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--sl-color-gray-3);
 }
@@ -39,6 +39,7 @@
   align-items: center;
   min-height: var(--browx-tap);
   padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
   border-radius: var(--browx-radius-control);
   font-size: 0.9rem;
   line-height: 1.5;
@@ -64,6 +65,7 @@
 }
 #starlight__sidebar .top-level a[aria-current="page"] {
   background: color-mix(in srgb, var(--sl-color-text-accent) 13%, var(--sl-color-bg-sidebar));
+  border-color: var(--sl-color-text-accent);
   color: var(--sl-color-text-accent);
 }
 #starlight__sidebar .top-level ul ul {
@@ -146,6 +148,9 @@
 }
 .sl-markdown-content table :is(th, td) {
   vertical-align: top;
+}
+.sl-markdown-content table td {
+  font-variant-numeric: tabular-nums;
 }
 .sl-markdown-content table:not(:where(.not-content *)) {
   max-width: 100%;
