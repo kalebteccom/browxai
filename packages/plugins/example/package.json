@@ -1,6 +1,6 @@
 {
   "name": "@browxai/plugin-example",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Reference browxai plugin: three tools, no capabilities, no dependencies. Copy it to start your own plugin.",
   "author": "Kalebtec",
   "license": "MIT",

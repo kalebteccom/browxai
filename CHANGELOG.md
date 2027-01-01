@@ -8,7 +8,19 @@ surface" covers.
 
 ## Unreleased
 
-**Upgrading on Windows.** `BROWX_AT_REST_KEY_FILE` and `BROWX_AT_REST_OLD_KEY_FILES` entries must be readable only by your account, Administrators and SYSTEM. The `icacls` command is in the [threat model](docs/threat-model.md), under "Saved logins can be encrypted at rest".
+## [0.38.0] - 2027-01-01
+
+**Upgrading from 0.37.0.** On macOS, update the app along with the package, because the desktop helper changed. Remove `target` from `find` steps in flow files. Approve `byob_action` for `caches_get` in an attached session. On macOS and Linux, the server starts only on a `config.json` that its own user or root owns. A server running as root also accepts one owned by the workspace folder's owner.
+
+**Upgrading: approvals need a channel.** When an MCP client starts browxai without `operator-channel` and stderr is not a terminal, an action that needs approval is refused at once. It used to wait for an answer typed in DevTools. Turn on `operator-channel`. For `byob_action` you can also turn on `self-approval` and call `approve_actions`, or remove the hook from `BROWX_CONFIRM_REQUIRED`.
+
+**Upgrading: runtime updates need an HTTPS registry.** `browxai runtime install` and `update` accept a version only when the registry gives `https:` URLs for its tarball and its attestations. With an `http:` registry or mirror in your npm config, the version is held as `verification failed`. Point npm at an `https:` registry, then run `browxai runtime update --version X.Y.Z` to release the hold.
+
+**Upgrading: at-rest key files on Windows.** `BROWX_AT_REST_KEY_FILE` and every `BROWX_AT_REST_OLD_KEY_FILES` entry must grant access only to your account, Administrators and SYSTEM, in a directory no other account can write. Until then, encrypted files are neither read nor written. For each key file, run this in Command Prompt, and move the key if another account can write to its directory: `icacls <key file> /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:F"`.
+
+**Upgrading: HAR files hold less.** More API key, token and client secret headers are written with an empty value, and so are entries with those names in the HAR's parsed query and form lists. The URL and the body text keep such a value unless it is a registered secret or has a known token format, so check a file before you share it. Known token formats become `[REDACTED:<kind>]`, and a username or password in a URL is removed. Replaying such a file serves responses without those header values. HAR files written by 0.37.0 or older are not changed, so record them again before you share them.
+
+**Upgrading: plugin pins.** Pins in `plugins-lock.json` are rewritten at the next server start when they match, with nothing to accept. After a downgrade to 0.37.0 or older, run `browxai plugin sync --accept-changed` with the older version. A plugin accepted with that flag loses its registry integrity and `kalebtec` tier until you remove it and install it again.
 
 ### Added
 
@@ -23,7 +35,10 @@ surface" covers.
 - An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - On Windows, at-rest key files and their directories are checked by NTFS ACL, as file modes are on macOS and Linux.
 - Updated the header names and value formats that HAR files, replay recordings and tool results mask. The tool reference lists them under HAR record / replay.
-- `browxai runtime` reads the staged `package-lock.json` and the signature of the provenance attestation when it checks a version.
+- `browxai runtime` reads the staged `package-lock.json` and the signature of the provenance attestation when it checks a version, and needs `https:` URLs for the tarball and the attestations.
+- Tool arguments have size limits, and a call over one is refused. `await_human` takes a `prompt` of up to 4000 characters and up to 256 `choices` of up to 500 characters each, which had no limit before.
+- A plugin whose `register()` takes longer than 15 s does not load, and neither does one with a namespace over 64 characters.
+- `@browxai/plugin-figma`, `@browxai/plugin-tldraw`, `@browxai/plugin-excalidraw` and `@browxai/plugin-example` are 0.1.3. The three canvas plugins refuse numbers that are not finite, and return `eval-failed` with the reason when the page check fails, where they used to return the not-loaded code. The manifests no longer carry a `trust` field, which the host works out itself.
 - `linux-app`: the helper's socket directory is removed when the server process exits.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
@@ -5153,6 +5168,7 @@ First public release. The stable tool surface is frozen at this version.
   and Pi: MCP-server registration per harness plus a portable "driving browxai
   well" Agent Skill.
 
+[0.38.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.38.0
 [0.37.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.37.0
 [0.36.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.36.0
 [0.35.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.35.0
