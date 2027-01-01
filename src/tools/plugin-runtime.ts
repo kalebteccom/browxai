@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { z } from "zod";
 
 import { startPluginRuntime } from "../plugin/runtime.js";
@@ -116,6 +116,8 @@ export async function wirePluginRuntime(
   /** Per-plugin-tool def cache — keeps the description + the converted input
    *  shape so `plugins_info` can dump the registered fields. */
   const pluginToolDef = new Map<string, { description: string; inputSchema?: z.ZodRawShape }>();
+  /** The MCP server's handle per plugin tool, which is how one is removed. */
+  const pluginToolHandle = new Map<string, RegisteredTool>();
   // Snapshot of core tool names at this point — anything registered
   // BEFORE plugin loading is a core tool from the plugin runtime's point
   // of view.
@@ -337,10 +339,11 @@ export async function wirePluginRuntime(
     // the schema does not name; always passing `inputSchema` (even `{}` when
     // omitted) ensures McpServer always invokes `wrapped(args, extra)` and
     // never passes RequestHandlerExtra as `args`. Mirrors `host-build.ts`.
+    let registered: RegisteredTool;
     if (input?.passthrough) {
       // `additionalProperties: true`: a raw shape would drop the extra keys, so
       // register a loose object that keeps them.
-      server.registerTool(
+      registered = server.registerTool(
         name,
         { description: def.description, inputSchema: z.object(input.shape).passthrough() },
         wrapped,
@@ -350,8 +353,9 @@ export async function wirePluginRuntime(
         description: def.description,
         inputSchema: input !== undefined ? input.shape : {},
       };
-      server.registerTool(name, sdkConfig, wrapped);
+      registered = server.registerTool(name, sdkConfig, wrapped);
     }
+    pluginToolHandle.set(name, registered);
     pluginToolCapabilities.set(name, declaredCaps);
     pluginToolOwner.set(name, ownerPlugin);
     pluginToolDef.set(name, {
@@ -361,6 +365,20 @@ export async function wirePluginRuntime(
     toolHandlers[name] = wrapped;
     // Every declared capability, since the plugin gate refuses when any one is off.
     notePluginTool?.(name, declaredCaps);
+  };
+
+  /** Take back a tool `registerPluginTool` registered, on the MCP server and in
+   *  every host map. Any other name, a core tool included, is left alone. */
+  const unregisterPluginTool = (name: string): void => {
+    if (!pluginToolOwner.has(name)) return;
+    // The host maps go first: they decide whether a call runs.
+    Reflect.deleteProperty(toolHandlers, name);
+    pluginToolCapabilities.delete(name);
+    pluginToolOwner.delete(name);
+    pluginToolDef.delete(name);
+    const handle = pluginToolHandle.get(name);
+    pluginToolHandle.delete(name);
+    handle?.remove();
   };
 
   try {
@@ -385,6 +403,7 @@ export async function wirePluginRuntime(
           return { content: [...res.content] };
         },
         registerTool: registerPluginTool,
+        unregisterTool: unregisterPluginTool,
         ownerOf: (n) => {
           if (coreToolNames.has(n)) return undefined;
           return pluginToolOwner.get(n);

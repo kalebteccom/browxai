@@ -356,6 +356,50 @@ describe("plugin runtime hardening", () => {
     expect(warned).toContain("noteDiagnostics failed for act.ok: [unstringifiable error]");
   });
 
+  it("unregisters a plugin tool from the server and the host, and no other tool", async () => {
+    const server = new McpServer({ name: "unregister-test", version: "0.0.0" });
+    const echo = async () => ({ content: [{ type: "text" as const, text: "{}" }] });
+    let ownerAfter: string | undefined = "unset";
+    customStart = async (opts) => {
+      const { host: h } = opts;
+      h.registerTool("rb.one", { description: "1" }, echo, ["read"], "rb");
+      h.registerTool("rb.two", { description: "2" }, echo, ["read"], "rb");
+      h.unregisterTool!("rb.one");
+      h.unregisterTool!("core_tool");
+      h.unregisterTool!("rb.unknown");
+      ownerAfter = h.ownerOf("rb.one");
+      // The name is free again, on the MCP server too.
+      h.registerTool("rb.one", { description: "again" }, echo, ["read"], "rb");
+      h.unregisterTool!("rb.one");
+      return { plugins: [], toolCount: 1 };
+    };
+    vi.spyOn(log, "info").mockImplementation(() => undefined);
+    vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const core = async () => ({ content: [] });
+    const toolHandlers: Record<string, Handler> = { core_tool: core };
+    const host = {
+      register: vi.fn(),
+      gateCheck: () => null,
+      caps: { enabled: new Set(["read"]) },
+      workspace: { root: "/nonexistent" },
+      resolvedConfig: { plugins: [] },
+      registry: { peek: () => undefined, list: () => [] },
+      toolHandlers,
+      z,
+    } as unknown as ToolHost;
+    await wirePluginRuntime(host, {
+      server,
+      noteMetrics: () => undefined,
+      noteDiagnostics: () => undefined,
+    });
+    expect(ownerAfter).toBeUndefined();
+    expect(Object.keys(toolHandlers).sort()).toEqual(["core_tool", "rb.two"]);
+    expect(toolHandlers.core_tool).toBe(core);
+    const onServer = (server as unknown as { _registeredTools: Record<string, unknown> })
+      ._registeredTools;
+    expect(Object.keys(onServer)).toEqual(["rb.two"]);
+  });
+
   it("leaves zero dirty state when server.registerTool throws", async () => {
     const server = new McpServer({ name: "atomic-test", version: "0.0.0" });
     vi.spyOn(server, "registerTool").mockImplementationOnce(() => {
