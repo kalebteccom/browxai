@@ -199,24 +199,46 @@ describe("textSearch: plain text", () => {
     ]);
   });
 
-  it("keeps the text when the ancestor with the same text is not visible", async () => {
-    const tree = {
-      ...n("RootWebArea", "Saved", [
-        n("paragraph", undefined, [{ ...n("StaticText", "Saved"), backendDOMNodeId: 2 }]),
-      ]),
-      backendDOMNodeId: 1,
-    };
-    const cdp = {
+  /** Every node gets a rect, except the ones in `hidden`. */
+  const rectsExcept = (...hidden: number[]): CDPSession =>
+    ({
       send: async (method: string, params: { backendNodeId?: number; objectId?: string }) =>
         method === "DOM.resolveNode"
           ? { object: { objectId: String(params.backendNodeId) } }
           : {
               result: {
-                value: params.objectId === "1" ? null : { x: 0, y: 0, width: 1, height: 1 },
+                value: hidden.includes(Number(params.objectId))
+                  ? null
+                  : { x: 0, y: 0, width: 1, height: 1 },
               },
             },
-    } as unknown as CDPSession;
-    const out = await search(tree, { text: "Saved", exact: true }, cdp);
-    expect(out.matches.map((m) => m.role)).toEqual(["StaticText"]);
+    }) as unknown as CDPSession;
+
+  const savedUnder = (role: string): A11yNode => ({
+    ...n(role, "Saved", [{ ...n("StaticText", "Saved"), backendDOMNodeId: 2 }]),
+    backendDOMNodeId: 1,
   });
+
+  it.each([
+    { ancestor: "RootWebArea", includeHidden: false, hidden: [1], want: ["StaticText"] },
+    {
+      ancestor: "RootWebArea",
+      includeHidden: true,
+      hidden: [1],
+      want: ["RootWebArea", "StaticText"],
+    },
+    { ancestor: "heading", includeHidden: true, hidden: [1], want: ["heading", "StaticText"] },
+    { ancestor: "heading", includeHidden: true, hidden: [1, 2], want: ["heading"] },
+    { ancestor: "heading", includeHidden: true, hidden: [], want: ["heading"] },
+  ])(
+    "$ancestor with the same text, includeHidden $includeHidden, hidden $hidden",
+    async ({ ancestor, includeHidden, hidden, want }) => {
+      const out = await search(
+        savedUnder(ancestor),
+        { text: "Saved", exact: true, includeHidden },
+        rectsExcept(...hidden),
+      );
+      expect(out.matches.map((m) => m.role)).toEqual(want);
+    },
+  );
 });

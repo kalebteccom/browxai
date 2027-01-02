@@ -11,7 +11,7 @@ import type { RefRegistry } from "./refs.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 import { visibleRect, type VisibleRect } from "./bbox.js";
 import { findByRef } from "./snapshot.js";
-import { maskRowText, secretSpansRows } from "./snapshot-text.js";
+import { isDocumentRoot, maskRowText, secretSpansRows } from "./snapshot-text.js";
 import { withMaskedContexts } from "./structural.js";
 import type { TextCut } from "../util/frame-cap.js";
 
@@ -80,8 +80,7 @@ export async function textSearch(
   const candidates = searchTreeForText(walkRoot, opts.text, opts.exact ?? false, max * 4, withheld);
 
   const matches: TextSearchMatch[] = [];
-  /** The text of each node returned so far. */
-  const returned = new Map<A11yNode, string>();
+  const returned = new Map<A11yNode, TextSearchMatch>();
   const repeatsAncestor = ancestorTextCheck(walkRoot, returned);
   // A batch holds as many candidates as matches still wanted. Each adds at most
   // one, so these are the nodes a one-at-a-time loop would probe too.
@@ -92,8 +91,8 @@ export async function textSearch(
     const probed = await Promise.all(batch.map((n) => classifyMatch(n, includeHidden, mask, cdp)));
     probed.forEach((match, i) => {
       const node = batch[i]!;
-      if (!match || repeatsAncestor(node, match.text)) return;
-      returned.set(node, match.text);
+      if (!match || repeatsAncestor(node, match)) return;
+      returned.set(node, match);
       matches.push(match);
     });
   }
@@ -108,18 +107,21 @@ export async function textSearch(
 
 /** Whether a `StaticText` node repeats the text of an ancestor already in `returned`, as
  *  the text under a heading or button does. Document order puts the ancestor first, and
- *  one that was not returned does not hide its text. Ancestors above `root` do not count. */
+ *  one that was not returned does not hide its text. Neither does a hidden one whose text
+ *  is visible, nor a document root, whose name is the page title. Ancestors above `root`
+ *  do not count. */
 function ancestorTextCheck(
   root: A11yNode,
-  returned: ReadonlyMap<A11yNode, string>,
-): (node: A11yNode, text: string) => boolean {
+  returned: ReadonlyMap<A11yNode, TextSearchMatch>,
+): (node: A11yNode, match: TextSearchMatch) => boolean {
   let parents: Map<A11yNode, A11yNode> | undefined;
-  return (node, text) => {
+  return (node, match) => {
     if (node.role !== "StaticText") return false;
     parents ??= parentMap(root);
     // bound: one step up per pass, at most `MAX_WALK_DEPTH + 1` levels.
     for (let p = parents.get(node); p; p = parents.get(p)) {
-      if (returned.get(p) === text) return true;
+      const above = isDocumentRoot(p.role) ? undefined : returned.get(p);
+      if (above?.text === match.text && (match.clipped || !above.clipped)) return true;
     }
     return false;
   };

@@ -762,7 +762,7 @@ Args:
 
 Returns `{ count, matches: [{ ref, role, text, context, bbox, clipped }], warnings }`. Each match carries the structural context when it lives in a repeated container, so a caller can ask "any `Wrong Type` left in the record grid?" and get back row-tagged results without re-walking the tree.
 
-On Chromium, plain text such as the words of a paragraph matches as `role: "StaticText"`. It is not counted again when an ancestor in the result has the same text, such as the heading or button that holds it. When a registered secret spans more than one text node, plain text matches and the row text in `context` are left out and `warnings` says so, as on `snapshot` rows.
+On Chromium, plain text such as the words of a paragraph matches as `role: "StaticText"`. It is not counted again when an ancestor in the result has the same text, such as the heading or button that holds it. The page title is not such an ancestor, and with `includeHidden` a hidden ancestor does not stand in for visible text. When a registered secret spans more than one text node, plain text matches and the row text in `context` are left out and `warnings` says so, as on `snapshot` rows. The names of links, buttons and other controls are still returned.
 
 `count: 0` without a warning is the clean absence signal. No more overloading `find()` for presence/absence.
 
