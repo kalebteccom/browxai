@@ -78,6 +78,14 @@ describe("listedTool", () => {
     expect(schema.$schema).toBeUndefined();
   });
 
+  it("converts a schema once, and a compact listing leaves the full one whole", () => {
+    const full = inputSchemaOf(snapshot);
+    const before = structuredClone(full);
+    listedTool("snapshot", snapshot, { compact: true });
+    expect(inputSchemaOf(snapshot)).toBe(full);
+    expect(full).toEqual(before);
+  });
+
   it("lists a tool that takes no arguments with an object schema", () => {
     const entry = listedTool("list_sessions", reg("List the open sessions."));
     expect(entry.inputSchema.type).toBe("object");
