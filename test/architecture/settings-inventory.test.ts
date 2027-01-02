@@ -17,6 +17,7 @@
 //    no runtime src/ module imports src/settings/.
 
 import { readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -146,6 +147,22 @@ function nonTestSourceFiles(roots: readonly string[]): string[] {
   return out;
 }
 
+const SCANNED_ROOTS = ["src", "macos", "windows", "helpers", "scripts"] as const;
+
+const sourceTexts = new Map<string, Promise<string>>();
+
+/** Every scanned file with its text. Files are read together, and once for all the
+ *  scans below: on a busy disk, one cold read after another takes many seconds. */
+function readSources(roots: readonly string[]): Promise<Array<{ path: string; text: string }>> {
+  return Promise.all(
+    nonTestSourceFiles(roots).map(async (full) => {
+      const text = sourceTexts.get(full) ?? readFile(full, "utf8");
+      sourceTexts.set(full, text);
+      return { path: rel(full), text: await text };
+    }),
+  );
+}
+
 interface ValidatorGolden {
   accepted: Array<{ value: unknown; env: string | null }>;
   refused: Array<{ value: unknown; code: string }>;
@@ -222,11 +239,11 @@ describe("settings registry inventory", () => {
     }
   });
 
-  it("accounts for every BROWX_* match in src/, macos/, windows/, helpers/, and scripts/ with zero unregistered or stale names", () => {
+  it("accounts for every BROWX_* match in src/, macos/, windows/, helpers/, and scripts/ with zero unregistered or stale names", async () => {
     const found = new Set<string>();
-    for (const full of nonTestSourceFiles(["src", "macos", "windows", "helpers", "scripts"])) {
-      const relPath = rel(full);
-      const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
+    for (const source of await readSources(SCANNED_ROOTS)) {
+      const relPath = source.path;
+      const text = source.text.replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) {
         if (m[0] === "BROWX_REQUIRE_LIVE_TPM" && HELPER_RELEASE_TPM_GUARD_SCRIPTS.has(relPath)) {
           continue;
@@ -243,7 +260,7 @@ describe("settings registry inventory", () => {
     expect(stale).toEqual([]);
   });
 
-  it("forbids dynamic BROWX_* env name construction in scanned sources", () => {
+  it("forbids dynamic BROWX_* env name construction in scanned sources", async () => {
     // Prove the detector itself catches JS template, string concat, and Swift interpolation forms.
     const probeSamples = [
       "`BROWX_DESKTOP_${suffix}`",
@@ -256,19 +273,18 @@ describe("settings registry inventory", () => {
     }
 
     const violations: string[] = [];
-    for (const full of nonTestSourceFiles(["src", "macos", "windows", "helpers", "scripts"])) {
-      const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
+    for (const source of await readSources(SCANNED_ROOTS)) {
+      const text = source.text.replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(DYNAMIC_ENV_RE)) {
-        violations.push(`${rel(full)}: ${m[0]}`);
+        violations.push(`${source.path}: ${m[0]}`);
       }
     }
     expect(violations).toEqual([]);
   });
 
-  it("accounts for every process.env BROWX_* read in src/", () => {
+  it("accounts for every process.env BROWX_* read in src/", async () => {
     const found = new Set<string>();
-    for (const full of nonTestSourceFiles(["src"])) {
-      const text = readFileSync(full, "utf8");
+    for (const { text } of await readSources(["src"])) {
       for (const m of text.matchAll(
         /process\.env(?:\.(BROWX_[A-Z0-9_]+)|\[["'](BROWX_[A-Z0-9_]+)["']\])/g,
       )) {

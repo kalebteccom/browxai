@@ -45,15 +45,21 @@ afterEach(async () => {
 const frame = (msg: Record<string, unknown>): string =>
   JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n";
 
-/** Enough full listings to fill the kernel's socket buffers, so the daemon's side
- *  still has output queued when it stops. */
-const LISTINGS = 40;
+/** Enough full listings (hundreds of kilobytes each) to fill the kernel's socket
+ *  buffers, so the daemon's side still has output queued when it stops. The daemon
+ *  builds them on this test's own event loop, and no socket is read until it is done,
+ *  so many more would use up the wait below on a busy machine. */
+const LISTINGS = 4;
 
 skipIfWindows("browxai serve shutdown", () => {
   it("tears the sessions down with a client that never reads and never ends", async () => {
     const closeAll = vi.spyOn(SessionRegistry.prototype, "closeAll");
     const socketPath = join(workspace, "browxai.sock");
     handle = await startServeForTests({ socketPath });
+    let daemonSide: Socket | undefined;
+    handle.server.once("connection", (s: Socket) => {
+      daemonSide = s;
+    });
     // No `data` listener, so nothing is read. `allowHalfOpen`, so it never hangs up.
     socket = createConnection({ path: socketPath, allowHalfOpen: true });
     socket.on("error", () => undefined);
@@ -74,6 +80,10 @@ skipIfWindows("browxai serve shutdown", () => {
     // The daemon has answered at least once: bytes wait in this client's socket.
     const client = socket;
     await vi.waitFor(() => expect(client.readableLength).toBeGreaterThan(0), { timeout: 10_000 });
+    // The kernel's buffers are full: the rest waits in the daemon.
+    await vi.waitFor(() => expect(daemonSide?.writableLength).toBeGreaterThan(0), {
+      timeout: 10_000,
+    });
 
     await handle.shutdown();
     expect(closeAll).toHaveBeenCalledTimes(1);
