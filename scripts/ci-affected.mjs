@@ -27,8 +27,8 @@
 //                     by helper-check-windows (isDesktopRustFile). TS-only desktop
 //                     changes leave it false.
 //   macos-app         macOS app sources (isMacosAppSource). Only the unit suite
-//                     asks for it: tests under test/architecture/ read the Swift
-//                     files. Nothing in CI compiles them.
+//                     asks for it: tests under test/architecture/ and test/scripts/
+//                     read the Swift files. Nothing in CI compiles them.
 //   android-helper    helpers/android build (isAndroidHelperFile).
 //   website-layout    docs site build and layout audit (isWebsiteLayoutFile).
 //   github-workflows  GitHub Actions and Dependabot static analysis (zizmor).
