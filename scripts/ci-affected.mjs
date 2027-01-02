@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows|macos-app> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows|macos-sources> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -26,7 +26,7 @@
 //   desktop-rust      Rust helper workspace files under helpers/desktop/ compiled
 //                     by helper-check-windows (isDesktopRustFile). TS-only desktop
 //                     changes leave it false.
-//   macos-app         macOS app sources (isMacosAppSource). Only the unit suite
+//   macos-sources         macOS app sources (isMacosAppSource). Only the unit suite
 //                     asks for it: tests under test/architecture/ and test/scripts/
 //                     read the Swift files. Nothing in CI compiles them.
 //   android-helper    helpers/android build (isAndroidHelperFile).
@@ -47,7 +47,7 @@ export const VALID_BUCKETS = Object.freeze([
   "android-helper",
   "website-layout",
   "github-workflows",
-  "macos-app",
+  "macos-sources",
 ]);
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -144,7 +144,7 @@ export function isNonCodeFile(rawFile) {
 /**
  * macOS app sources: the Swift files of the launcher and desktop helper, and the
  * plist templates. Only scripts/macos/build-app.sh compiles them, and it stays
- * infra. Unit tests read some of them as text, so they set `macos-app`, which
+ * infra. Unit tests read some of them as text, so they set `macos-sources`, which
  * runs the unit suite. They set neither the `code` nor the `desktop` bucket.
  * Other macos/ files (wrappers, node-version.txt, anything new) keep setting both.
  */
@@ -310,7 +310,7 @@ export function classifyFiles(rawFiles) {
   if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
   if (githubWorkflows) buckets.push("github-workflows");
-  if (macosApp) buckets.push("macos-app");
+  if (macosApp) buckets.push("macos-sources");
 
   return {
     failOpen: false,
@@ -449,7 +449,7 @@ export function needsAnyBucket(result, requested) {
     if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
     if (bucket === "github-workflows" && result.githubWorkflows) return true;
-    if (bucket === "macos-app" && result.macosApp) return true;
+    if (bucket === "macos-sources" && result.macosApp) return true;
   }
   return false;
 }

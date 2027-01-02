@@ -24,7 +24,7 @@ describe("unit suite parity with the release build", () => {
   });
 
   it("runs the suite for macOS app sources, which tests read as text", () => {
-    expect(commands.join("\n")).toContain("ci-affected.mjs needs code macos-app");
+    expect(commands.join("\n")).toContain("ci-affected.mjs needs code macos-sources");
   });
 });
 

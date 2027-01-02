@@ -76,6 +76,13 @@ case "${1:-}" in
       die "shellcheck $SHELLCHECK_VERSION is not installed, run the tools command first"
     /usr/bin/gh --version | grep -Fq "gh version $GH_VERSION " ||
       die "gh $GH_VERSION is not installed, run the tools command first"
+    # Woodpecker makes the directories above the checkout writable by everyone. install.sh refuses
+    # to install below such a directory, and on the release runner they are not.
+    dir="$PWD"
+    while [ "$dir" != / ]; do
+      [ -k "$dir" ] || chmod go-w "$dir"
+      dir="$(dirname "$dir")"
+    done
     TEST_HOME="$(getent passwd "$TEST_USER" | cut -d: -f6)"
     echo "ci-unit-suite: running as $TEST_USER (uid $(id -u "$TEST_USER")) with shellcheck $SHELLCHECK_VERSION and gh $GH_VERSION"
     exec setpriv --reuid="$TEST_USER" --regid="$TEST_USER" --init-groups \
