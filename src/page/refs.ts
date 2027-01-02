@@ -272,9 +272,12 @@ export class RefRegistry {
     const counts = new Map<string, number>();
     const keyOf = ({ role, name, frameId }: NamedNode): string =>
       elementKey({ role, name: name?.trim(), path: "", frameId });
+    // The lookup is asked for the same nodes, so each is hashed once.
+    const keys = new Map<NamedNode, string>();
     for (const node of nodes) {
       if (!node.name) continue;
       const key = keyOf(node);
+      keys.set(node, key);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const generations = new Map<string, number>();
@@ -294,7 +297,7 @@ export class RefRegistry {
       if (this.sharedNames.size <= REF_MAX_SHARED_NAMES) break;
       this.sharedNames.delete(key);
     }
-    return (node) => (node.name ? generations.get(keyOf(node)) : undefined);
+    return (node) => (node.name ? generations.get(keys.get(node) ?? keyOf(node)) : undefined);
   }
 
   /**
