@@ -14,12 +14,11 @@ capability enabled, every tool in its manifest driven — and is run on demand.
 
 ## Why it exists
 
-browxai exposes **209 MCP tools** across **23 capabilities** (four on by default).
-The manifest lists 199 of them. The ten native-device tools (`device_boot`,
-`device_list`, `device_shutdown` and the seven `app_*` tools) have no row: they
-act on iOS simulators and Android emulators through the `native-device`
-capability and the `ios-app` / `android-app` engines, which this web-surface
-harness does not start. After the RFC 0004 architecture hardening we want a
+browxai exposes **219 MCP tools** across **23 capabilities** (four on by default).
+The manifest lists 202 of them. The 17 native tools (`device_*`, `app_*`
+and `desktop_*`, listed as `NATIVE_TOOLS` in `manifest.ts`) have no row: they act
+on phones, emulators and desktop apps, which this web-surface harness does not
+start. Each report names any other live tool that has no row. After the RFC 0004 architecture hardening we want a
 single place that drives _every_ tool against a page surface built to trigger
 it, so a full report tells us — empirically, against real engines — what is release-ready and
 what regressed.
@@ -41,7 +40,7 @@ src/
                          workers, storage, media-files, permissions, canvas,
                          gestures, devices, perf, console, ...
   harness/
-    manifest.ts          THE tool->exercise registry (199 rows)
+    manifest.ts          THE tool->exercise registry (202 rows)
     types.ts             Exercise / ExerciseCtx / ExerciseResult contracts
     driver.ts            createBrowxai(ALL caps) wrapper + per-exercise session helpers
     run-report.ts        entry: serve in-proc, run every exercise, write reports/
@@ -89,11 +88,11 @@ isolates failures so one wedged tool never aborts the report.
 
 ## Capability coverage map (14 tool-bearing + 2 behaviour-gated + control plane)
 
-The live runtime exposes 23 capabilities total; `HARNESS_CAPABILITIES` enables 21 web-relevant ones, and the manifest lists **199 rows** (189 capability-gated + 10 control plane; the 10 native-device tools have no row). Every capability listed below has a surface that triggers it and an exercise per tool:
+The live runtime exposes 23 capabilities total; `HARNESS_CAPABILITIES` enables 21 web-relevant ones, and the manifest lists **202 rows** (192 capability-gated + 10 control plane; the 17 native tools have no row). Every capability listed below has a surface that triggers it and an exercise per tool:
 
 | Capability         | Tools | Surface(s) driving it                                            |
 | ------------------ | ----- | --------------------------------------------------------------- |
-| read (61)          | snapshot, find, inspect, extract, screenshot\*, verify\_\*, text_search, shadow_trees, overflow_detect, point_probe, frames_list, console_read, network_read, ws_read, watch, sample, plan, generate_locator, list_named_refs, perf_audit, session_metrics, export\_\*, … | core, console, frames, shadow, scroll |
+| read (64)          | snapshot, find, inspect, extract, screenshot\*, verify\_\*, text_search, shadow_trees, overflow_detect, point_probe, frames_list, console_read, network_read, ws_read, watch, watch\_start/read/stop, sample, plan, generate_locator, list_named_refs, perf_audit, session_metrics, export\_\*, … | core, console, frames, shadow, scroll |
 | navigation (6)     | navigate, go_back, go_forward, scroll, set_viewport, tab_visibility | core, scroll |
 | action (76)        | click, fill, press, shortcut, hover, select, choose_option, fill_form, wait_for, drag, double_click, mouse\_\*, touch\_\*, gesture\_\*, route\*, ws_send/intercept, set\_\*\_policy, set_locale/timezone/geolocation/color_scheme/reduced_motion/user_agent, grant_permissions, storage writes, auth\_\*, perf_start/stop, coverage_start, heap\_\*, clock, seed_random, cpu_emulate, network_emulate, pdf_save, start_har/stop_har, sw_intercept_fetch, worker_message_send, flake_check, execute | forms, gestures, network, storage, perf, permissions |
 | human (10)         | await_human, name_ref, name_region, region, start_recording, end_recording, record_annotate, find_feedback, profile_snapshot, profile_restore | core, forms |

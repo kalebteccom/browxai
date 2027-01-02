@@ -2,8 +2,11 @@
 //! JSON-RPC dispatcher for the native desktop helper.
 
 pub mod budget;
+pub mod connection;
 pub mod dispatch;
 pub mod fence;
+pub mod idle;
+pub mod scroll;
 
 use serde_json::{Map, Value};
 
@@ -17,11 +20,14 @@ use browxai_desktop_protocol::{
 };
 
 pub use budget::WalkBudget;
+pub use connection::serve_connection;
 pub use dispatch::dispatch_line;
 pub use fence::{
     check_foreground, check_hit_test, check_human_first, parse_human_idle_env, split_text_chunks,
     DEFAULT_HUMAN_IDLE_MS, TEXT_CHUNK_SIZE,
 };
+pub use idle::HumanIdleLedger;
+pub use scroll::scroll_notches;
 
 /// A structured helper refusal carrying a stable refusal code and optional
 /// extra payload fields (for example `sent` on `desktop-focus-moved`).
@@ -158,6 +164,8 @@ pub trait DesktopBackend {
     fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult>;
     fn human_idle_ms(&self) -> HelperResult<u64>;
 
+    /// The client is done, or gone. Releases every mouse button the helper holds.
+    /// Runs at the end of each connection, so after a `close` request it runs twice.
     fn close(&self) -> HelperResult<()> {
         Ok(())
     }

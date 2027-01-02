@@ -39,6 +39,9 @@ const AUDIT_TRACE_CATEGORIES = [
   "blink.user_timing",
   "disabled-by-default-devtools.timeline",
   "disabled-by-default-devtools.timeline.frame",
+  // Puts the calling script's stack on a `Layout` event, which is how the
+  // layout-thrashing analyser tells a forced layout from a rendering one.
+  "disabled-by-default-devtools.timeline.stack",
   "latencyInfo",
 ];
 
@@ -49,6 +52,9 @@ export interface RunPerfAuditOptions {
   inFlight?: CaptureBytesInFlight;
   /** The session's registry. Header values are masked with it before they are cut. */
   secrets?: AuditSecrets;
+  /** A `coverage_start` run is on. Coverage is one per target, and the audit's
+   *  stop would end that run, so the audit takes none. */
+  coverageInUse?: boolean;
 }
 
 /** The registry the audit masks page-supplied values with. */
@@ -214,6 +220,7 @@ async function collectAuditDataWithLease(
   durationMs: number,
   inFlight: CaptureBytesInFlight,
   secrets: AuditSecrets = null,
+  coverageInUse = false,
 ): Promise<{ data: CollectedAuditData; release: () => void }> {
   const trace = new PerfTracingState(inFlight, "perf_audit");
   const coverage = new CoverageTrackerState(secrets);
@@ -225,7 +232,7 @@ async function collectAuditDataWithLease(
   try {
     await pageAnswer(cdp.send("Network.enable")).catch(() => undefined);
     await trace.start(cdp, { categories: AUDIT_TRACE_CATEGORIES });
-    await coverage.start(cdp).catch(() => undefined);
+    if (!coverageInUse) await coverage.start(cdp).catch(() => undefined);
     await new Promise<void>((res) => setTimeout(res, durationMs));
     data.traceEvents = (await trace.stop(cdp, true)).events;
     const covResult = await coverage.stop(cdp).catch(() => undefined);
@@ -324,6 +331,7 @@ export async function runPerfAudit(
     durationMs,
     opts.inFlight ?? captureBytesInFlight,
     opts.secrets,
+    opts.coverageInUse,
   );
   let evidencePaths: { tracePath: string; coveragePath?: string };
   try {
@@ -341,7 +349,11 @@ export async function runPerfAudit(
   const report = composeReport(ctx, categoriesRun, format);
   // Only `unused-code` reads the coverage.
   if (!data.jsCoverage && categoriesRun.includes("unused-code")) {
-    report.warnings.push("The page did not report coverage, so unused code was not checked.");
+    report.warnings.push(
+      opts.coverageInUse
+        ? "`coverage_start` is running on this session, so unused code was not checked. Call `coverage_stop` first to include it."
+        : "The page did not report coverage, so unused code was not checked.",
+    );
   }
   if (data.omittedResponses > 0) {
     report.warnings.push(

@@ -775,6 +775,15 @@ describe("device-emu binding handler", () => {
       records: [{ handledAs: "resolved", returned: 1 }],
     },
     {
+      label: "a listing answers from the catalog and is not recorded",
+      enabled: true,
+      catalogs: { usb: [{ name: "one" }] },
+      payload: { api: "usb", filters: null, listing: true },
+      decision: "resolved",
+      names: ["one"],
+      records: [],
+    },
+    {
       label: "capability off is refused and still recorded; staged devices do not leak",
       enabled: false,
       catalogs: { bluetooth: [{ name: "x" }] },

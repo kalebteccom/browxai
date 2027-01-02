@@ -6,7 +6,7 @@
 //   • `worker_message_send({workerId, message})` — `postMessage` to a worker.
 //   • `worker_messages_read({workerId?})` — drain the FROM-worker rings (Web
 //     Workers, and Service Workers via `navigator.serviceWorker` messages).
-//   • `sw_intercept_fetch({pattern, response})` — fulfil a SW-handled fetch.
+//   • `sw_intercept_fetch({pattern, response})`: answer the tab's matching requests.
 //
 // Two completely different transport stories under one façade, split into two
 // siblings along that exact seam:

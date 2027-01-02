@@ -20,8 +20,10 @@ public static class StrictJson
 
     /// <summary>
     /// Parse strict RFC 8259 UTF-8 JSON bytes into a <see cref="JsonDocument"/>,
-    /// rejecting UTF-8 BOMs, comments, trailing commas, excessive depth, and
-    /// duplicate object member names at any nesting level.
+    /// rejecting UTF-8 BOMs, comments, trailing commas, excessive depth,
+    /// duplicate object member names at any nesting level, and any key or string
+    /// that does not decode to well-formed UTF-16 (such as a lone surrogate escape),
+    /// so callers can read every string without an exception.
     /// </summary>
     public static JsonDocument? ParseStrict(ReadOnlySpan<byte> utf8Bytes, int maxDepth = DefaultMaxDepth)
     {
@@ -63,6 +65,11 @@ public static class StrictJson
         }
         catch (JsonException)
         {
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            // Utf8JsonReader.GetString throws this for a string with no valid UTF-16 form.
             return null;
         }
     }
@@ -134,6 +141,7 @@ public static class StrictJson
                 return false;
             }
             case JsonTokenType.String:
+                return reader.GetString() is not null;
             case JsonTokenType.Number:
             case JsonTokenType.True:
             case JsonTokenType.False:

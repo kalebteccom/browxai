@@ -141,3 +141,103 @@ describe("startEmulatorDetached", () => {
     await expect(startEmulatorDetached([], spawnFn, {})).rejects.toThrow(/emulator-missing/);
   });
 });
+
+describe("AndroidEmulatorAdapter.boot", () => {
+  it("stops waiting when the emulator process fails", async () => {
+    const { io } = fakeIO("List of devices attached\n");
+    const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+    const spawnFn = (() => {
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    }) as unknown as typeof spawn;
+    let polls = 0;
+    const adapter = new AndroidEmulatorAdapter({
+      io,
+      runEmulator: async () => "pixel\n",
+      startEmulator: (args) => startEmulatorDetached(args, spawnFn, {}),
+      portFree: async () => true,
+      sleep: async () => {
+        polls += 1;
+        if (polls === 2) child.emit("exit", 1, null);
+      },
+      now: () => polls * 2_000,
+    });
+    await expect(adapter.boot("pixel")).rejects.toThrow(/^native-boot-failed: .*exit code 1/);
+    expect(polls).toBe(2);
+  });
+
+  /** A machine where a started emulator is listed at its port and booted, unless
+   *  its AVD already runs: that process ends with an error, as the real one does. */
+  function machine(opts: { attached?: string[]; busy?: number[]; neverBoots?: boolean } = {}) {
+    const attached = new Set(opts.attached);
+    const running = new Set<string>();
+    const ports: number[] = [];
+    let clock = 0;
+    const adapter = () =>
+      new AndroidEmulatorAdapter({
+        io: {
+          text: async (args) => {
+            if (args[0] === "devices") {
+              return ["List of devices attached", ...[...attached].map((s) => `${s}\tdevice`)].join(
+                "\n",
+              );
+            }
+            const command = args.join(" ");
+            if (command.includes("sys.boot_completed")) return opts.neverBoots ? "0" : "1";
+            return command.includes("packages") ? "package:com.demo\n" : "";
+          },
+          binary: async () => Buffer.alloc(0),
+        },
+        runEmulator: async () => "pixel\ntablet\n",
+        startEmulator: async (args) => {
+          const avd = args[args.indexOf("-avd") + 1]!;
+          const port = Number(args[args.indexOf("-port") + 1]);
+          ports.push(port);
+          if (running.has(avd)) return { failure: () => "exit code 1" };
+          running.add(avd);
+          attached.add(`emulator-${port}`);
+          return { failure: () => undefined };
+        },
+        portFree: async (port) => !opts.busy?.includes(port),
+        sleep: async () => void (clock += 2_000),
+        now: () => clock,
+      });
+    return { adapter, attached, ports };
+  }
+
+  it("gives each of two boots at once its own device", async () => {
+    const { adapter, ports } = machine();
+    const booted = await Promise.all([adapter().boot("pixel"), adapter().boot("tablet")]);
+    expect(booted.map((d) => d.serial)).toEqual(ports.map((port) => `emulator-${port}`));
+    expect(new Set(ports).size).toBe(2);
+  });
+
+  it("boots one AVD once when it is asked for twice at once", async () => {
+    const { adapter } = machine();
+    const [first, second] = await Promise.allSettled([
+      adapter().boot("pixel"),
+      adapter().boot("pixel"),
+    ]);
+    expect(first).toMatchObject({ status: "fulfilled", value: { serial: "emulator-5554" } });
+    expect(String((second as PromiseRejectedResult).reason)).toMatch(/native-boot-failed: /);
+  });
+
+  it("skips ports of listed devices and ports in use, also for adb", async () => {
+    const { adapter } = machine({ attached: ["emulator-5554"], busy: [5556, 5559] });
+    expect((await adapter().boot("pixel")).serial).toBe("emulator-5560");
+  });
+
+  it("gives the port back after a boot that failed or ran out of time", async () => {
+    const stuck = machine({ neverBoots: true });
+    await expect(stuck.adapter().boot("pixel")).rejects.toThrow(/^native-boot-timeout: /);
+    await expect(stuck.adapter().boot("pixel")).rejects.toThrow(/^native-boot-failed: /);
+    expect((await machine().adapter().boot("pixel")).serial).toBe("emulator-5554");
+  });
+
+  it("refuses when every port is taken", async () => {
+    const all = Array.from({ length: 16 }, (_, i) => `emulator-${5554 + i * 2}`);
+    const { adapter, ports } = machine({ attached: all });
+    await expect(adapter().boot("pixel")).rejects.toThrow(/^native-boot-failed: no free emulator/);
+    expect(ports).toEqual([]);
+  });
+});

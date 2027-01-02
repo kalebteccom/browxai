@@ -30,7 +30,8 @@ export interface DogfoodRunConfig {
   readonly approvalPolicy: CodexApprovalPolicy;
   readonly timeoutMs: number;
   readonly oracleTimeoutMs: number;
-  readonly maxToolCalls: number;
+  /** Set only by --max-tool-calls or its env. Otherwise each mission has its own budget. */
+  readonly maxToolCalls?: number;
   readonly maxTurns: number;
   readonly codexBin: string;
   readonly headless: boolean;
@@ -66,6 +67,7 @@ export const DEFAULT_BROWXAI_SERVER_NAMES = ["browxai", "browxai-attached"] as c
 export const DEFAULT_K = 5;
 export const DEFAULT_TIMEOUT_MS = 900_000;
 export const DEFAULT_ORACLE_TIMEOUT_MS = 30_000;
+/** The smallest per-mission tool budget. See `missionToolBudget`. */
 export const DEFAULT_MAX_TOOL_CALLS = 40;
 export const DEFAULT_MAX_TURNS = 12;
 
@@ -232,9 +234,10 @@ export function resolveDogfoodConfig(
     oracleTimeoutMs:
       parsePositiveInt(valueAfter(argv, "--oracle-timeout-ms"), "--oracle-timeout-ms") ??
       DEFAULT_ORACLE_TIMEOUT_MS,
-    maxToolCalls:
-      parsePositiveInt(envOrFlag(argv, "--max-tool-calls", env, "DOGFOOD_MAX_TOOL_CALLS"), "--max-tool-calls") ??
-      DEFAULT_MAX_TOOL_CALLS,
+    maxToolCalls: parsePositiveInt(
+      envOrFlag(argv, "--max-tool-calls", env, "DOGFOOD_MAX_TOOL_CALLS"),
+      "--max-tool-calls",
+    ),
     maxTurns:
       parsePositiveInt(envOrFlag(argv, "--max-turns", env, "DOGFOOD_MAX_TURNS"), "--max-turns") ??
       DEFAULT_MAX_TURNS,

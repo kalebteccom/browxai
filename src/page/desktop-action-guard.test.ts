@@ -26,7 +26,10 @@ import {
   windowCoordsToScreen,
 } from "./desktop-action-guard.js";
 import { DesktopScreen } from "./desktop-screen.js";
+import { DesktopElementSubstrate } from "./element-substrate-desktop.js";
+import { find } from "./find.js";
 import { RefRegistry } from "./refs.js";
+import { DesktopSnapshotSubstrate } from "./snapshot-substrate-desktop.js";
 
 const WINDOW: DesktopWindow = {
   windowId: "w1",
@@ -97,6 +100,17 @@ describe("parseDesktopKeyChord", () => {
       key: "k",
       modifiers: ["meta"],
     });
+  });
+
+  it("parses a chord that ends in plus, and a space", () => {
+    expect(parseDesktopKeyChord("Control++")).toEqual({ key: "+", modifiers: ["control"] });
+    expect(parseDesktopKeyChord("Meta+Shift++")).toEqual({
+      key: "+",
+      modifiers: ["meta", "shift"],
+    });
+    expect(parseDesktopKeyChord(" ")).toEqual({ key: "Space", modifiers: [] });
+    expect(parseDesktopKeyChord("Control+ ")).toEqual({ key: "Space", modifiers: ["control"] });
+    expect(parseDesktopKeyChord(" Enter ")).toEqual({ key: "Enter", modifiers: [] });
   });
 
   it("refuses empty keys, trailing plus, and unknown modifiers", () => {
@@ -295,6 +309,37 @@ describe("assertNotSecureField and resolveDesktopElement", () => {
     expect(() => assertNotSecureField(node({ role: "AXSecureTextField", secure: true }))).toThrow(
       /^desktop-secure-field: /,
     );
+  });
+
+  it("finds a box for each of two buttons of one name and refuses to act on their refs", async () => {
+    const children = [120, 160].map((y) =>
+      node({ role: "AXButton", label: "Delete", rect: { x: 220, y, width: 80, height: 30 } }),
+    );
+    const { handle } = makeHandle({ tree: node({ role: "AXWindow", children }) });
+    const screen = new DesktopScreen(handle);
+    const refs = new RefRegistry();
+    const elements = new DesktopElementSubstrate(screen, refs, handle.engine);
+    const { candidates } = await find(
+      elements,
+      new DesktopSnapshotSubstrate(screen, handle.engine),
+      refs,
+      {
+        query: "delete",
+        testAttributes: [],
+      },
+    );
+    expect(candidates.map((c) => [c.clipped, c.actionable])).toEqual([
+      [false, true],
+      [false, true],
+    ]);
+    for (const candidate of candidates) {
+      const found = await resolveDesktopElement(screen, refs, { ref: candidate.ref });
+      expect(found).toMatchObject({
+        kind: "refusal",
+        reason: "unaddressable-target",
+        hint: expect.stringMatching(/`coords`.*testID/),
+      });
+    }
   });
 
   it("resolves unique elements with unpruned indexPath and refuses stale or ambiguous targets", async () => {

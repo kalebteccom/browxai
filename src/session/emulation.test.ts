@@ -11,6 +11,7 @@ import {
   reapplyAll,
   clearLocaleCdp,
   applyLocaleNavigator,
+  applyLocaleToPopup,
   applyGeolocation,
   applyPermissions,
   clearPermissions,
@@ -30,6 +31,7 @@ interface FakeContext {
   addInitScript: ReturnType<typeof vi.fn>;
 }
 interface FakePage {
+  addInitScript: ReturnType<typeof vi.fn>;
   emulateMedia: ReturnType<typeof vi.fn>;
   evaluate: ReturnType<typeof vi.fn>;
 }
@@ -48,6 +50,7 @@ function fakeContext(): FakeContext {
 }
 function fakePage(): FakePage {
   return {
+    addInitScript: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
     emulateMedia: vi.fn(async () => undefined),
     evaluate: vi.fn(async () => undefined),
   };
@@ -64,6 +67,31 @@ describe("locale (CDP-only mid-session)", () => {
     const cdp = fakeCdp();
     await clearLocaleCdp(asCdp(cdp));
     expect(cdp.send).toHaveBeenCalledWith("Emulation.setLocaleOverride", { locale: "" });
+  });
+
+  it.each([
+    { name: "sets", locale: "fr-FR", sent: "fr-FR" },
+    { name: "clears", locale: undefined, sent: "" },
+  ])("applyLocaleToPopup $name both halves through the popup", async ({ locale, sent }) => {
+    const cdp = fakeCdp();
+    const popup = fakePage();
+    await applyLocaleToPopup(asPage(popup), Promise.resolve(asCdp(cdp)), locale);
+    expect(cdp.send).toHaveBeenCalledWith("Emulation.setLocaleOverride", { locale: sent });
+    expect(popup.addInitScript).toHaveBeenCalledTimes(1);
+    expect(popup.evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("applyLocaleToPopup patches the navigator when the override is refused", async () => {
+    const popup = fakePage();
+    const refused = Promise.reject(new Error("Another locale override is already in effect"));
+    await applyLocaleToPopup(asPage(popup), refused, "fr-FR");
+    expect(popup.evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("applyLocaleToPopup patches the navigator while the CDP session does not answer", async () => {
+    const popup = fakePage();
+    void applyLocaleToPopup(asPage(popup), new Promise(() => undefined), "fr-FR");
+    await vi.waitFor(() => expect(popup.evaluate).toHaveBeenCalledTimes(1));
   });
 
   it("applyLocaleNavigator deduplicates identical init scripts and disposes prior on change", async () => {
@@ -99,36 +127,73 @@ describe("geolocation (Playwright context mutator)", () => {
   });
 });
 
+/** A context that keeps grants as Playwright does: a grant adds to its origin's
+ *  list, a name it does not know stays in that list, and only a clear empties it. */
+function grantingContext() {
+  const kept = new Map<string, Set<string>>();
+  const grantPermissions = vi.fn(async (names: string[], opts?: { origin?: string }) => {
+    const key = opts?.origin ?? "*";
+    const list = kept.get(key) ?? new Set<string>();
+    kept.set(key, list);
+    for (const n of names) list.add(n);
+    if (list.has("bogus")) throw new Error("Unknown permission: bogus");
+  });
+  const clearPermissions = vi.fn(async () => kept.clear());
+  return {
+    context: { grantPermissions, clearPermissions } as unknown as BrowserContext,
+    clearPermissions,
+    grants: () => Object.fromEntries([...kept].map(([k, v]) => [k, [...v].sort()])),
+  };
+}
+
 describe("permissions", () => {
-  it.each([
-    {
-      label: "applyPermissions records by origin and calls Playwright grant",
-      permissions: ["geolocation", "clipboard-read"] as string[],
-      origin: "https://example.com",
-      key: "https://example.com",
-      options: { origin: "https://example.com" },
-    },
-    {
-      label: "applyPermissions without origin keys on '' and omits options arg",
-      permissions: ["notifications"] as string[],
-      origin: undefined as string | undefined,
-      key: "",
-      options: undefined as { origin: string } | undefined,
-    },
-  ])("$label", async ({ permissions, origin, key, options }) => {
-    const ctx = fakeContext();
+  const A = "https://a.example";
+  const B = "https://b.example";
+
+  it("grants to the given origin and records it there", async () => {
+    const c = grantingContext();
     const state = newEmulationState();
-    await applyPermissions(asContext(ctx), state, permissions, origin);
-    expect(ctx.grantPermissions).toHaveBeenCalledWith(permissions, options);
-    expect(state.permissions.get(key)).toEqual(permissions);
+    await applyPermissions(c.context, state, ["geolocation", "clipboard-read"], A);
+    expect(c.grants()).toEqual({ [A]: ["clipboard-read", "geolocation"] });
+    expect(state.permissions.get(A)).toEqual(["geolocation", "clipboard-read"]);
   });
 
-  it("re-applying for the same origin REPLACES (mirrors Playwright semantics)", async () => {
-    const ctx = fakeContext();
+  it("replaces an origin's grant and keeps the other origins' and the policy's", async () => {
+    const c = grantingContext();
     const state = newEmulationState();
-    await applyPermissions(asContext(ctx), state, ["geolocation"]);
-    await applyPermissions(asContext(ctx), state, ["clipboard-read"]);
-    expect(state.permissions.get("")).toEqual(["clipboard-read"]);
+    const policy = { everywhere: ["midi"], perOrigin: ["midi"] };
+    await applyPermissions(c.context, state, ["geolocation"], A, policy);
+    await applyPermissions(c.context, state, ["camera"], B, policy);
+    await applyPermissions(c.context, state, ["clipboard-read"], A, policy);
+    expect(c.grants()).toEqual({
+      "*": ["midi"],
+      [A]: ["clipboard-read", "midi"],
+      [B]: ["camera", "midi"],
+    });
+    expect(Object.fromEntries(state.permissions)).toEqual({
+      [A]: ["clipboard-read"],
+      [B]: ["camera"],
+    });
+  });
+
+  it("adds to an origin's grant without clearing anything", async () => {
+    const c = grantingContext();
+    const state = newEmulationState();
+    await applyPermissions(c.context, state, ["geolocation"], A);
+    await applyPermissions(c.context, state, ["geolocation", "camera"], A);
+    expect(c.clearPermissions).not.toHaveBeenCalled();
+    expect(c.grants()).toEqual({ [A]: ["camera", "geolocation"] });
+  });
+
+  it("undoes a refused grant, so the next one for that origin works", async () => {
+    const c = grantingContext();
+    const state = newEmulationState();
+    await applyPermissions(c.context, state, ["geolocation"], A);
+    await expect(applyPermissions(c.context, state, ["bogus"], A)).rejects.toThrow("bogus");
+    expect(state.permissions.get(A)).toEqual(["geolocation"]);
+    expect(c.grants()).toEqual({ [A]: ["geolocation"] });
+    await applyPermissions(c.context, state, ["geolocation", "camera"], A);
+    expect(c.grants()).toEqual({ [A]: ["camera", "geolocation"] });
   });
 
   it("clearPermissions wipes the state bag AND calls Playwright clearPermissions (context-wide)", async () => {
@@ -173,7 +238,7 @@ describe("reapplyAll — persistence across new pages / reconnect", () => {
       reducedMotion: "reduce",
       userAgent: "Bot/2.0",
       permissions: new Map([
-        ["", ["geolocation"]],
+        ["https://maps.example", ["geolocation"]],
         ["https://example.com", ["clipboard-read"]],
       ]),
     };
@@ -190,10 +255,27 @@ describe("reapplyAll — persistence across new pages / reconnect", () => {
     });
     expect(page.emulateMedia).toHaveBeenCalledWith({ colorScheme: "dark" });
     expect(page.emulateMedia).toHaveBeenCalledWith({ reducedMotion: "reduce" });
-    expect(ctx.grantPermissions).toHaveBeenCalledWith(["geolocation"], undefined);
+    expect(ctx.grantPermissions).toHaveBeenCalledWith(["geolocation"], {
+      origin: "https://maps.example",
+    });
+    // The context-wide init script covers the page already.
+    expect(page.addInitScript).not.toHaveBeenCalled();
     expect(ctx.grantPermissions).toHaveBeenCalledWith(["clipboard-read"], {
       origin: "https://example.com",
     });
+  });
+
+  it("patches navigator.language on the page itself when attached, and grants nothing", async () => {
+    const ctx = fakeContext();
+    const page = fakePage();
+    const state: EmulationState = {
+      locale: "fr-FR",
+      permissions: new Map([["https://example.com", ["clipboard-read"]]]),
+    };
+    await reapplyAll(asContext(ctx), asPage(page), asCdp(fakeCdp()), state, { attached: true });
+    expect(page.addInitScript).toHaveBeenCalledTimes(1);
+    expect(ctx.addInitScript).not.toHaveBeenCalled();
+    expect(ctx.grantPermissions).not.toHaveBeenCalled();
   });
 
   it("skips unset knobs (no CDP / Playwright calls for them)", async () => {
@@ -226,20 +308,5 @@ describe("reapplyAll — persistence across new pages / reconnect", () => {
     };
     await reapplyAll(asContext(ctx), asPage(page), asCdp(cdp), state);
     expect(page.emulateMedia).toHaveBeenCalledWith({ colorScheme: "dark" });
-  });
-});
-
-// --- BYOB warning ---------------------------------------------------------
-
-describe("applyPermissions that is refused", () => {
-  it("a refused grant leaves the last recorded one", async () => {
-    const state = newEmulationState();
-    const grantPermissions = vi.fn(async (p: string[]) => {
-      if (p.includes("bogus")) throw new Error("unknown permission");
-    });
-    const ctx = { grantPermissions } as unknown as BrowserContext;
-    await applyPermissions(ctx, state, ["geolocation"]);
-    await expect(applyPermissions(ctx, state, ["bogus"])).rejects.toThrow();
-    expect(state.permissions.get("")).toEqual(["geolocation"]);
   });
 });

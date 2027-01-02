@@ -439,13 +439,15 @@ describe("linear XML scanner and bounds", () => {
       node({ class: "android.widget.Button", text: `b${i}` }),
     ).join("");
     const xml = dump(node({ class: "android.widget.LinearLayout" }, children));
-    const start = performance.now();
+    // CPU time: on a busy CI host the wall clock also counts the other processes.
+    const start = process.cpuUsage();
     const { root, recipes } = composeNativeTree(parseHierarchy(xml), new RefRegistry());
     expect(root.children).toHaveLength(5_000);
     const first = recipes.get(root.children[0]!.ref)!;
     const last = recipes.get(root.children[4_999]!.ref)!;
     expect(first.path.endsWith("/button[1]")).toBe(true);
     expect(last.path.endsWith("/button[5000]")).toBe(true);
-    expect(performance.now() - start).toBeLessThan(2_000);
+    const { user, system } = process.cpuUsage(start);
+    expect((user + system) / 1_000).toBeLessThan(2_000);
   });
 });

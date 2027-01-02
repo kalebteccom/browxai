@@ -30,8 +30,8 @@ const SOURCE_NOTE =
   'snapshot on the "ios-app" engine is the XCUITest accessibility hierarchy, read through ' +
   "WebDriverAgent. `role` is mapped from the XCUITest element type and the raw type is kept on " +
   "`tag`; `name` is the accessibility label and `[accessibilityIdentifier=…]` is the testID a " +
-  "React Native `testID` compiles to. Refs for identified elements survive a layout change; refs " +
-  "for unidentified ones are snapshot-local by construction (see " +
+  "React Native `testID` compiles to. Refs for identified elements survive a layout change; an " +
+  "unidentified one is found by its role and label, and refused while several share them (see " +
   docsUrl.toolReference +
   ").";
 
@@ -63,9 +63,9 @@ export class IosSnapshotSubstrate implements SnapshotSubstrate {
       // party who can fix it. A count turns that into a list someone can act on.
       warnings.push(
         `no element on this screen carries an accessibility identifier (${addressable.labelled} of ` +
-          `${addressable.total} carry a label). Every ref here is keyed on its position in the ` +
-          "hierarchy and will change when the layout does. Add `testID` props in the app to get " +
-          "refs that survive a layout change.",
+          `${addressable.total} carry a label). An action finds a ref here by its role and label, ` +
+          "and refuses one that several elements share. Add `testID` props in the app to get " +
+          "refs that always name one element.",
       );
     }
     return {

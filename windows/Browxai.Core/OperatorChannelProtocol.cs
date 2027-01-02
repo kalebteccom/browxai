@@ -60,6 +60,9 @@ public enum OperatorAbandonCause
     DaemonTimeout,
     ServerTimeout,
     Cancelled,
+
+    /// <summary>Sign-in detection ended an acknowledge wait; no person answered.</summary>
+    Detected,
     Disconnected,
     Shutdown,
 }

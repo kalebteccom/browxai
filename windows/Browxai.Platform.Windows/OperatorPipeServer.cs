@@ -24,7 +24,8 @@ public sealed record OperatorPipeServerOptions(
     string? PipeNameOverride = null,
     int MaxRejectionsPerWindow = OperatorPipeServer.DefaultMaxRejectionsPerWindow,
     long RejectionWindowMs = OperatorPipeServer.DefaultRejectionWindowMs,
-    TimeSpan? WriteTimeout = null);
+    TimeSpan? WriteTimeout = null,
+    JobObjectHandle? SupervisorJob = null);
 
 /// <summary>
 /// Monotonic sliding-window rejection budget for pre-auth operator pipe probes.
@@ -87,7 +88,9 @@ public interface IOperatorDesktopListsSender
 ///   <c>PIPE_REJECT_REMOTE_CLIENTS</c> + <c>PIPE_TYPE_BYTE</c>.
 /// - Verifies <c>GetNamedPipeClientProcessId</c> (with OpenProcess-first TOCTOU guard,
 ///   expected daemon PID pin, user SID, logon session, Integrity Level, non-restricted,
-///   and non-AppContainer checks) BEFORE reading any byte.
+///   and non-AppContainer checks) BEFORE reading any byte. The daemon connects through its
+///   <c>pipe-connect</c> helper, so a client that is not the pinned process must pass
+///   <see cref="OperatorRelayPeerCheck"/>.
 /// - Drives <see cref="OperatorHandshakeStateMachine"/> over bounded 64 KiB JSON lines
 ///   with CSPRNG nonces, constant-time verify-before-reply, and 5,000 ms handshake timeout.
 /// </summary>
@@ -119,8 +122,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private readonly TaskCompletionSource _pidReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _requireExpectedPidBeforeVerify;
     private readonly TimeSpan _writeTimeout;
+    private readonly JobObjectHandle? _supervisorJob;
 
     private NamedPipeServerStream? _stream;
+    private CancellationTokenSource? _connection;
     private Task? _serveTask;
     private uint? _expectedDaemonPid;
     private ulong? _expectedDaemonStartTime100ns;
@@ -168,6 +173,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         _expectedDaemonStartTime100ns = options.ExpectedDaemonStartTime100ns;
         _requireExpectedPidBeforeVerify = options.RequireExpectedDaemonPidBeforeVerify;
         _writeTimeout = options.WriteTimeout is { } wt && wt > TimeSpan.Zero ? wt : DefaultWriteTimeout;
+        _supervisorJob = options.SupervisorJob;
         _shutdownToken = _cts.Token;
         _rejectionBudget = new MonotonicRejectionBudget(options.MaxRejectionsPerWindow, options.RejectionWindowMs);
         if (_expectedDaemonPid.HasValue || !_requireExpectedPidBeforeVerify)
@@ -277,14 +283,16 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     public async Task AnswerAsync(string requestId, OperatorUIAnswer answer, CancellationToken ct = default)
     {
         IReadOnlyList<OperatorServerEffect> effects;
+        CancellationTokenSource? connection;
         lock (_gate)
         {
+            connection = _connection;
             effects = _machine.Answer(requestId, answer);
         }
-        var shouldClose = await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
+        var shouldClose = await ExecuteEffectsAsync(effects, ct, connection: connection).ConfigureAwait(false);
         if (shouldClose)
         {
-            DisconnectAndClosePipe();
+            EndConnection(connection);
         }
     }
 
@@ -319,8 +327,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     {
         ArgumentNullException.ThrowIfNull(lists);
         byte[]? frameBytes = null;
+        CancellationTokenSource? connection;
         lock (_gate)
         {
+            connection = _connection;
             // Never clear DesktopListsOutOfSync before the pipe write actually succeeds!
             _pendingDesktopLists = lists;
             _desktopListsOutOfSync = true;
@@ -349,10 +359,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             goto NotifyOutOfSync;
         }
 
-        var wrote = await WriteFrameSerializedAsync(frameBytes, ct).ConfigureAwait(false);
+        var wrote = await WriteFrameSerializedAsync(frameBytes, ct, connection: connection).ConfigureAwait(false);
         if (!wrote)
         {
-            DisconnectAndClosePipe();
+            EndConnection(connection);
             goto NotifyOutOfSync;
         }
 
@@ -393,8 +403,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     /// handle alive across rejected pre-auth probes (wrong PID/SID, bad handshake,
     /// malformed frame, timeout) using <c>Disconnect()</c> plus a short rate-limit
     /// backoff so a same-user probe cannot DoS the operator channel before the real
-    /// supervised daemon connects. Exits cleanly once an authenticated daemon session
-    /// closes or shutdown is signaled.
+    /// supervised daemon connects. Keeps listening after an authenticated session ends so the
+    /// daemon can dial again. Exits when shutdown is signaled or the rejection budget trips.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task ServeAcceptLoopAsync(CancellationToken ct)
@@ -419,22 +429,26 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                     return;
                 }
 
-                var authenticatedSessionCompleted = await HandleConnectedClientAsync(stream, ct).ConfigureAwait(false);
-                if (authenticatedSessionCompleted || ct.IsCancellationRequested)
+                var authenticated = await HandleConnectedClientAsync(stream, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
                 {
                     return;
                 }
 
                 // Enforce bounded sliding-window rejection budget: trip fail-closed if flooded.
+                IReadOnlyList<OperatorServerEffect> leftover;
                 bool attacked;
                 lock (_gate)
                 {
-                    attacked = _rejectionBudget.RecordRejectionAndCheckExceeded(Environment.TickCount64);
+                    leftover = _machine.Disconnected();
+                    attacked = !authenticated
+                        && _rejectionBudget.RecordRejectionAndCheckExceeded(Environment.TickCount64);
                     if (attacked)
                     {
                         IsChannelAttacked = true;
                     }
                 }
+                await ExecuteEffectsAsync(leftover, CancellationToken.None).ConfigureAwait(false);
                 if (attacked)
                 {
                     ChannelAttacked?.Invoke(ChannelAttackedErrorCode);
@@ -442,8 +456,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                     return;
                 }
 
-                // Rejected probe or failed pre-auth handshake: disconnect this client while
-                // keeping the single-instance pipe handle pinned, back off briefly, and keep listening.
+                // Disconnect this client while keeping the single-instance pipe handle pinned,
+                // back off briefly, and keep listening.
                 if (!DisconnectClientForReuse(stream))
                 {
                     return;
@@ -480,6 +494,30 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task<bool> HandleConnectedClientAsync(NamedPipeServerStream stream, CancellationToken ct)
+    {
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_gate)
+        {
+            _connection = connection;
+        }
+        try
+        {
+            return await ServeConnectedClientAsync(stream, connection.Token, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _connection = null;
+            }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private async Task<bool> ServeConnectedClientAsync(
+        NamedPipeServerStream stream,
+        CancellationToken connectionToken,
+        CancellationToken ct)
     {
         // Wait asynchronously (short bounded timeout) if caller is pinning the just-spawned daemon PID.
         if (_requireExpectedPidBeforeVerify && !_pidReadyTcs.Task.IsCompleted)
@@ -518,11 +556,28 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             expectedStart = _expectedDaemonStartTime100ns;
         }
 
-        var peerCheck = WindowsSecurityPrimitives.VerifyPeerProcessSecurity(
-            clientPid,
-            expectedPid: expectedPid,
-            expectedStartTime100ns: expectedStart,
-            requeryPid: () => GetNamedPipeClientProcessId(rawHandle, out var rePid) ? rePid : null);
+        uint? RequeryClientPid() => GetNamedPipeClientProcessId(rawHandle, out var rePid) ? rePid : null;
+
+        PeerVerificationResult peerCheck;
+        if (expectedPid is { } daemonPid
+            && daemonPid != clientPid
+            && expectedStart is { } daemonStart
+            && _supervisorJob is { } job)
+        {
+            peerCheck = WindowsSecurityPrimitives.VerifyPeerProcessSecurity(
+                clientPid,
+                requeryPid: RequeryClientPid,
+                extraCheck: (relay, relayStart) =>
+                    OperatorRelayPeerCheck.Verify(relay, relayStart, job, daemonPid, daemonStart));
+        }
+        else
+        {
+            peerCheck = WindowsSecurityPrimitives.VerifyPeerProcessSecurity(
+                clientPid,
+                expectedPid: expectedPid,
+                expectedStartTime100ns: expectedStart,
+                requeryPid: RequeryClientPid);
+        }
 
         if (!peerCheck.Ok)
         {
@@ -539,9 +594,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         lock (_gate)
         {
             var now = (ulong)Math.Max(0, Environment.TickCount64);
+            // A verified relay speaks for the daemon, whose own PID is the one in the hello frame.
             connectEffects = _machine.Connect(
                 nowMs: now,
-                peerPid: checked((int)clientPid),
+                peerPid: checked((int)(expectedPid ?? clientPid)),
                 expectedDaemonPid: expectedPid.HasValue ? checked((int)expectedPid.Value) : null);
         }
 
@@ -550,7 +606,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             return false;
         }
 
-        var reachedReady = await ReadLoopAsync(stream, ct).ConfigureAwait(false);
+        var reachedReady = await ReadLoopAsync(stream, connectionToken, ct).ConfigureAwait(false);
         return reachedReady;
     }
 
@@ -558,10 +614,9 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     {
         try
         {
-            if (stream.IsConnected)
-            {
-                stream.Disconnect();
-            }
+            // Also needed when the client left first: the stream is then broken, IsConnected is false,
+            // and only Disconnect() lets it listen again.
+            stream.Disconnect();
             return true;
         }
         catch
@@ -571,11 +626,11 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     }
 
     [SupportedOSPlatform("windows")]
-    private async Task<bool> ReadLoopAsync(Stream stream, CancellationToken ct)
+    private async Task<bool> ReadLoopAsync(Stream stream, CancellationToken connectionToken, CancellationToken ct)
     {
         var buffer = new byte[4096];
         var reachedReady = false;
-        while (!ct.IsCancellationRequested)
+        while (!connectionToken.IsCancellationRequested)
         {
             ulong? nextDeadline;
             lock (_gate)
@@ -591,7 +646,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                 nextDeadline = _machine.NextDeadlineMs;
             }
 
-            using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
             if (nextDeadline.HasValue)
             {
                 var now = (ulong)Math.Max(0, Environment.TickCount64);
@@ -607,6 +662,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                if (connectionToken.IsCancellationRequested)
+                {
+                    break;
+                }
                 IReadOnlyList<OperatorServerEffect> tickEffects;
                 lock (_gate)
                 {
@@ -656,7 +715,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private async Task<bool> ExecuteEffectsAsync(
         IReadOnlyList<OperatorServerEffect> effects,
         CancellationToken ct,
-        bool allowDuringShutdown = false)
+        bool allowDuringShutdown = false,
+        CancellationTokenSource? connection = null)
     {
         var shouldClose = false;
         foreach (var effect in effects)
@@ -665,7 +725,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             {
                 case OperatorServerEffectKind.Send when effect.FrameBytes is { Length: > 0 }:
                 {
-                    var wrote = await WriteFrameSerializedAsync(effect.FrameBytes, ct, allowDuringShutdown).ConfigureAwait(false);
+                    var wrote = await WriteFrameSerializedAsync(effect.FrameBytes, ct, allowDuringShutdown, connection).ConfigureAwait(false);
                     if (!wrote)
                     {
                         shouldClose = true;
@@ -720,7 +780,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private async Task<bool> WriteFrameSerializedAsync(
         byte[] frameBytes,
         CancellationToken ct,
-        bool allowDuringShutdown = false)
+        bool allowDuringShutdown = false,
+        CancellationTokenSource? connection = null)
     {
         if (!allowDuringShutdown && Volatile.Read(ref _disposed) != 0)
         {
@@ -762,7 +823,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             Stream? stream;
             lock (_gate)
             {
-                stream = _stream;
+                // A frame meant for an earlier connection must not reach the next client.
+                stream = connection is null || ReferenceEquals(connection, _connection) ? _stream : null;
             }
             if (stream is null)
             {
@@ -789,6 +851,19 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                     // Ignore if disposed during teardown.
                 }
             }
+        }
+    }
+
+    /// <summary>End one client connection. The accept loop disconnects it and keeps listening.</summary>
+    private static void EndConnection(CancellationTokenSource? connection)
+    {
+        try
+        {
+            connection?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // That connection has already ended.
         }
     }
 

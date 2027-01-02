@@ -6,6 +6,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { failedBeforeDispatch } from "../flow/dispatch.js";
 import type { FlowElementBag, FlowStepExecutor } from "../flow/index.js";
+import { locatorRole } from "../util/locator-role.js";
 import { buildDocument, EXIT, type ContentItem, type ToolResult } from "./shell-result.js";
 
 export class DaemonCapabilityRefusedError extends Error {
@@ -83,7 +84,9 @@ export function countExpression(selector: string): string {
   const role = s.match(
     /^role=([a-zA-Z][a-zA-Z0-9-]*)\[name=("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\]$/,
   );
-  return role ? `role=${role[1]}[name*=${role[2]} i]` : s;
+  if (role) return `role=${locatorRole(role[1]!)}[name*=${role[2]} i]`;
+  const roleOnly = s.match(/^role=([a-zA-Z][a-zA-Z0-9-]*)$/);
+  return roleOnly ? `role=${locatorRole(roleOnly[1]!)}` : s;
 }
 
 async function sendDaemonTool(

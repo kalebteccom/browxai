@@ -86,6 +86,9 @@ const MAX_NAME_CHARS = 128;
 /** A Windows `path:` identity can be a long path. */
 const MAX_APP_CHARS = 512;
 
+/** Half of a UTF-16 pair on its own. With the `u` flag a whole pair never matches. */
+const LONE_SURROGATE = /\p{Surrogate}/gu;
+
 export function cut(text: string, max: number): string {
   if (text.length <= max) return text;
   let end = Math.max(0, max - 1);
@@ -106,7 +109,8 @@ export function requestFrame(
   let omittedChoices = 0;
   const shorten = (v: string, max: number): string => {
     if (v.length > max) truncated = true;
-    return cut(v, max);
+    // A lone surrogate has no UTF-8 form, and a strict JSON reader refuses it.
+    return cut(v.replace(LONE_SURROGATE, "\ufffd"), max);
   };
   // URL strip and secret mask first, then the length cap on what is left.
   const clean = (v: string, max: number): string => shorten(ask.mask(sanitizeUrlsInText(v)), max);

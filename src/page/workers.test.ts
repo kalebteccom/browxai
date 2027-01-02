@@ -13,6 +13,7 @@
 //   - `installPageWrapper` is idempotent (the in-page guard is what enforces
 //     it at run-time; here we just prove we don't re-emit the init-script)
 
+import vm from "node:vm";
 import { describe, it, expect, vi } from "vitest";
 import { textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
@@ -585,6 +586,36 @@ describe("WorkersRegistry fetch intercepts and resource types", () => {
     expect(removed.skippedExecutable).toBeUndefined();
   });
 
+  it.each([
+    { name: "the default", response: {}, type: "application/json" },
+    {
+      name: "the one in headers",
+      response: { headers: { "Content-Type": "text/css" } },
+      type: "text/css",
+    },
+    {
+      name: "contentType over the one in headers",
+      response: { contentType: "text/plain", headers: { "content-type": "text/css" } },
+      type: "text/plain",
+    },
+  ] as Array<{
+    name: string;
+    response: { contentType?: string; headers?: Record<string, string> };
+    type: string;
+  }>)("sends one content type: $name", async ({ response, type }) => {
+    const reg = new WorkersRegistry();
+    const c = fakeCdp();
+    const headers = { ...response.headers, "x-a": "1" };
+    await reg.addFetchIntercept(c.cdp, { pattern: URL, response: { ...response, headers } });
+    await pause(c, URL, "XHR");
+    expect(c.sends.at(-1)!.params).toMatchObject({
+      responseHeaders: [
+        { name: "content-type", value: type },
+        { name: "x-a", value: "1" },
+      ],
+    });
+  });
+
   it("continues a request no pattern matches without counting it", async () => {
     const reg = new WorkersRegistry();
     const c = fakeCdp();
@@ -771,5 +802,62 @@ describe("a registry scoped to its own tab", () => {
     f.frameUrls.length = 0;
     f.serviceWorkers.length = 0;
     expect(await reg.list(f.page, CHROMIUM, "service")).toEqual([]);
+  });
+});
+
+describe("WORKERS_PAGE_SCRIPT", () => {
+  interface PageWorkers {
+    list: () => Array<{ workerId: string; url: string }>;
+    drain: () => Array<{ workerId: string; data: string }>;
+  }
+  /** Run the script in a realm with a stand-in native Worker. */
+  function runScript() {
+    const ctx = vm.createContext({ navigator: {} });
+    vm.runInContext(
+      `var window = globalThis;
+      class NativeWorker {
+        constructor(url) { this.given = url; this.seen = []; }
+        postMessage() {}
+        addEventListener(_type, fn) { this.seen.push(fn); }
+        emit(data) { for (const fn of this.seen) fn({ data: data }); }
+      }
+      window.Worker = NativeWorker;`,
+      ctx,
+    );
+    vm.runInContext(WORKERS_PAGE_SCRIPT, ctx);
+    return {
+      run: (code: string): unknown => vm.runInContext(code, ctx),
+      api: vm.runInContext("__browxWorkers", ctx) as PageWorkers,
+    };
+  }
+
+  it("constructs like the native Worker: a subclass keeps its prototype, a call without new throws", () => {
+    const { run, api } = runScript();
+    expect(
+      run(`
+        class Sub extends Worker { tag() { return "sub"; } }
+        var s = new Sub("/w.js");
+        [s instanceof Sub, s instanceof Worker, s.tag(), s.given].join()`),
+    ).toBe("true,true,sub,/w.js");
+    expect(Array.from(api.list(), (w) => [w.workerId, w.url])).toEqual([["ww-1", "/w.js"]]);
+    expect(run(`try { Worker("/w.js"); "made" } catch (e) { e.name }`)).toBe("TypeError");
+  });
+
+  it("describes binary data by type and size, at any depth", () => {
+    const { run, api } = runScript();
+    run(`
+      var w = new Worker("/w.js");
+      w.emit(new Uint8Array(5000000));
+      w.emit(new ArrayBuffer(16));
+      w.emit({ id: 1, pixels: new Uint8ClampedArray(8), view: new DataView(new ArrayBuffer(4)) });
+      w.emit({ a: [1, "x", null] });
+      w.emit("text");`);
+    expect(Array.from(api.drain(), (m) => m.data)).toEqual([
+      "[Uint8Array 5000000 bytes]",
+      "[ArrayBuffer 16 bytes]",
+      '{"id":1,"pixels":"[Uint8ClampedArray 8 bytes]","view":"[DataView 4 bytes]"}',
+      '{"a":[1,"x",null]}',
+      "text",
+    ]);
   });
 });

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Second GTK 3 window spawned in front of fixture_app.py to verify foreground
 fence (desktop-target-not-frontmost) and hit-test (desktop-point-not-in-target)
-refusals in the Linux X11 desktop keystone.
+refusals in the Linux X11 desktop keystone. With `--popup` the window is
+override-redirect, as a notification is: the window manager neither lists nor
+focuses it.
 """
 
 import os
@@ -18,7 +20,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
 
-    win = Gtk.Window(title="Browxai Blocker Window")
+    popup = "--popup" in sys.argv[1:]
+    kind = Gtk.WindowType.POPUP if popup else Gtk.WindowType.TOPLEVEL
+    win = Gtk.Window(type=kind, title="Browxai Blocker Window")
     win.set_default_size(520, 360)
     win.set_keep_above(True)
     label = Gtk.Label(label="Blocker window covering the fixture")
@@ -27,7 +31,8 @@ def main():
 
     win.move(20, 20)
     win.show_all()
-    win.present()
+    if not popup:
+        win.present()
 
     def announce_ready():
         sys.stdout.write(f"READY pid={os.getpid()}\n")

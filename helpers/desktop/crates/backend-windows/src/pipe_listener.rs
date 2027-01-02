@@ -11,8 +11,8 @@
 //! private relay pipe restricted strictly to `daemon_pid`.
 //!
 //! Relay concurrency safety: both relay threads share `Arc<HandleGuard>` and
-//! wake peers with `CancelIoEx` before joining; handles are disconnected and
-//! closed ONLY after both threads exit (zero UAF or handle-reuse cross-talk).
+//! wake peers with `CancelIoEx` before joining; handles are closed ONLY after
+//! both threads exit (zero UAF or handle-reuse cross-talk).
 
 use serde::{Deserialize, Serialize};
 
@@ -315,11 +315,12 @@ pub mod win32_listener {
             }
         };
 
-        // Join BOTH threads BEFORE disconnecting or dropping either HandleGuard.
+        // Join BOTH threads BEFORE dropping either HandleGuard. Closing the server end
+        // without `DisconnectNamedPipe` lets the peer read what was written before the
+        // close; a disconnect discards it. These are the last references, so both
+        // handles close here and the relay slot frees when this thread returns.
         let _ = t1.join();
         let _ = t2.join();
-        let _ = unsafe { DisconnectNamedPipe(client_arc.0) };
-        let _ = unsafe { DisconnectNamedPipe(daemon_arc.0) };
         drop(client_arc);
         drop(daemon_arc);
         drop(stop_event);

@@ -1990,7 +1990,7 @@ public sealed class WindowsDaemonSettingsWriterTests
             isDaemonRunning: () => true,
             isShuttingDown: () => false,
             stopDaemonAsync: () => throw new IOException("stop boom"),
-            startDaemonAsync: () => Task.FromResult(true),
+            startDaemonAsync: () => Task.FromResult(DaemonStartResult.Started),
             updatedDesktopLists: null,
             sendDesktopListsAsync: null,
             syncTracker: null,
@@ -2000,13 +2000,13 @@ public sealed class WindowsDaemonSettingsWriterTests
         Assert.False(stopThrew.LivePushed);
         Assert.True(stopThrew.PostWriteFailed);
 
-        // 2. StartDaemonAsync returning false MUST NOT report DaemonRestarted=true.
+        // 2. A failed start MUST NOT report DaemonRestarted=true.
         var startFailed = await SettingsSavePostActionCoordinator.ExecuteAsync(
             restartDaemon: true,
             isDaemonRunning: () => true,
             isShuttingDown: () => false,
             stopDaemonAsync: () => Task.CompletedTask,
-            startDaemonAsync: () => Task.FromResult(false),
+            startDaemonAsync: () => Task.FromResult(DaemonStartResult.Failed),
             updatedDesktopLists: null,
             sendDesktopListsAsync: null,
             syncTracker: null,
@@ -2015,13 +2015,28 @@ public sealed class WindowsDaemonSettingsWriterTests
         Assert.False(startFailed.DaemonRestarted);
         Assert.True(startFailed.PostWriteFailed);
 
-        // 3. StartDaemonAsync returning true reports DaemonRestarted=true.
+        // A cancelled start is neither a restart nor a failure.
+        var startCancelled = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: true,
+            isDaemonRunning: () => true,
+            isShuttingDown: () => false,
+            stopDaemonAsync: () => Task.CompletedTask,
+            startDaemonAsync: () => Task.FromResult(DaemonStartResult.Cancelled),
+            updatedDesktopLists: null,
+            sendDesktopListsAsync: null,
+            syncTracker: null,
+            onSyncStateChanged: null,
+            sendTimeout: TimeSpan.FromSeconds(1));
+        Assert.False(startCancelled.DaemonRestarted);
+        Assert.False(startCancelled.PostWriteFailed);
+
+        // 3. A successful start reports DaemonRestarted=true.
         var startOk = await SettingsSavePostActionCoordinator.ExecuteAsync(
             restartDaemon: true,
             isDaemonRunning: () => true,
             isShuttingDown: () => false,
             stopDaemonAsync: () => Task.CompletedTask,
-            startDaemonAsync: () => Task.FromResult(true),
+            startDaemonAsync: () => Task.FromResult(DaemonStartResult.Started),
             updatedDesktopLists: null,
             sendDesktopListsAsync: null,
             syncTracker: null,
@@ -2038,7 +2053,7 @@ public sealed class WindowsDaemonSettingsWriterTests
             isDaemonRunning: () => true,
             isShuttingDown: () => false,
             stopDaemonAsync: () => Task.CompletedTask,
-            startDaemonAsync: () => Task.FromResult(true),
+            startDaemonAsync: () => Task.FromResult(DaemonStartResult.Started),
             updatedDesktopLists: lists,
             sendDesktopListsAsync: (_, _) => throw new IOException("pipe broken"),
             syncTracker: tracker,

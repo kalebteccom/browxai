@@ -94,7 +94,8 @@ impl<T: PortalTransport> PortalSlot<T> {
         self.is_stopped()
     }
 
-    fn close_if_free(&self) {
+    /// Close the open session, its buttons released. Does nothing during a call.
+    pub(crate) fn close_if_free(&self) {
         fence(Ordering::SeqCst);
         let mut guard = match self.client.try_lock() {
             Ok(guard) => guard,

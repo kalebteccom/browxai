@@ -96,7 +96,7 @@ public interface ISettingsHostBridge
         IReadOnlyList<string> existingPermabanIds,
         CancellationToken ct = default);
 
-    Task<bool> StartDaemonAsync(CancellationToken ct = default);
+    Task<DaemonStartResult> StartDaemonAsync(CancellationToken ct = default);
     Task<ConfigJsonRepairWriteResult> RepairUserConfigCapabilitiesAsync(
         byte[]? expectedBeforeBytes,
         IReadOnlyList<string> ceiling,
@@ -151,7 +151,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<CancellationToken, Task<WindowsStartupState>> _queryStartupState;
     private readonly Func<bool, nint, CancellationToken, Task<StartupApplyResult>> _applyStartupToggle;
     private readonly Func<CancellationToken, Task> _openWindowsStartupSettings;
-    private readonly Func<CancellationToken, Task<bool>> _startDaemon;
+    private readonly Func<CancellationToken, Task<DaemonStartResult>> _startDaemon;
     private readonly Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> _readSettings;
     private readonly Func<CancellationToken, Task<HelperSealStatusOutcome?>> _probeSealStatus;
     private readonly Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> _writeSettings;
@@ -196,7 +196,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<CancellationToken, Task<WindowsStartupState>> queryStartupState,
         Func<bool, nint, CancellationToken, Task<StartupApplyResult>> applyStartupToggle,
         Func<CancellationToken, Task> openWindowsStartupSettings,
-        Func<CancellationToken, Task<bool>> startDaemon,
+        Func<CancellationToken, Task<DaemonStartResult>> startDaemon,
         Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> readSettings,
         Func<CancellationToken, Task<HelperSealStatusOutcome?>> probeSealStatus,
         Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> writeSettings,
@@ -438,7 +438,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             ct);
     }
 
-    public Task<bool> StartDaemonAsync(CancellationToken ct = default) => _startDaemon(ct);
+    public Task<DaemonStartResult> StartDaemonAsync(CancellationToken ct = default) => _startDaemon(ct);
 
     public Task<ConfigJsonRepairWriteResult> RepairUserConfigCapabilitiesAsync(
         byte[]? expectedBeforeBytes,

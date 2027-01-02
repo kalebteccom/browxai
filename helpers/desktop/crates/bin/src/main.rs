@@ -7,17 +7,11 @@
 
 use std::env;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
+use std::io::BufReader;
 use std::process::ExitCode;
 
 #[cfg(unix)]
-use browxai_desktop_core::{dispatch_line, DesktopBackend};
-#[cfg(unix)]
-use browxai_desktop_protocol::MAX_REQUEST_BYTES;
-
-#[cfg(unix)]
-#[allow(dead_code)]
-const MAX_RETAINED_BUF_BYTES: usize = 64 * 1024;
+use browxai_desktop_core::{serve_connection, DesktopBackend};
 
 fn usage() -> &'static str {
     "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | seal-read | seal-write | seal-rotate | seal-status | seal-reset-family | --version | --help]\n"
@@ -355,6 +349,7 @@ fn run_with_backend(socket_path: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn run_with_backend(socket_path: &str) -> Result<(), String> {
+    browxai_desktop_backend_windows::win32::enable_per_monitor_dpi()?;
     let backend = browxai_desktop_backend_windows::WindowsBackend::new();
     browxai_desktop_backend_windows::pipe::server::serve_named_pipe(socket_path, &backend)
 }
@@ -508,7 +503,7 @@ fn serve_unix_socket<B: DesktopBackend>(socket_path: &str, backend: &B) -> Resul
         .try_clone()
         .map_err(|e| format!("failed to clone stream: {e}"))?;
     let mut reader = BufReader::new(stream);
-    serve_stream(backend, &mut reader, &mut writer)
+    serve_connection(backend, &mut reader, &mut writer)
 }
 
 #[cfg(unix)]
@@ -608,78 +603,6 @@ fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<(), String
     Ok(())
 }
 
-#[cfg(unix)]
-#[allow(dead_code)]
-fn serve_stream<B: DesktopBackend, R: BufRead, W: Write>(
-    backend: &B,
-    reader: &mut R,
-    writer: &mut W,
-) -> Result<(), String> {
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        if buf.capacity() > MAX_RETAINED_BUF_BYTES {
-            buf.shrink_to(MAX_RETAINED_BUF_BYTES);
-        }
-        let n = read_bounded_line(reader, &mut buf, MAX_REQUEST_BYTES)?;
-        if n == 0 {
-            return Ok(());
-        }
-        let line = std::str::from_utf8(&buf)
-            .map_err(|_| "peer sent non-UTF-8 frame".to_string())?
-            .trim();
-        if line.is_empty() {
-            continue;
-        }
-        let (response, should_close) = dispatch_line(backend, line);
-        writer
-            .write_all(response.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|e| format!("failed to write response: {e}"))?;
-        if should_close {
-            return Ok(());
-        }
-    }
-}
-
-/// Read up to `limit` bytes stopping at `\n`, preventing unbounded allocation
-/// from a peer that never sends a newline.
-#[cfg(unix)]
-#[allow(dead_code)]
-fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
-    out: &mut Vec<u8>,
-    limit: usize,
-) -> Result<usize, String> {
-    let mut total = 0usize;
-    loop {
-        let available = match reader.fill_buf() {
-            Ok(buf) => buf,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("failed to read request: {e}")),
-        };
-        if available.is_empty() {
-            return Ok(total);
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            if take > limit - total {
-                return Err(format!("request frame exceeded {limit} bytes"));
-            }
-            out.extend_from_slice(&available[..take]);
-            reader.consume(take);
-            return Ok(total + take);
-        }
-        let len = available.len();
-        if len > limit - total {
-            return Err(format!("request frame exceeded {limit} bytes"));
-        }
-        out.extend_from_slice(available);
-        reader.consume(len);
-        total += len;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,89 +639,7 @@ mod tests {
 
     #[cfg(unix)]
     mod unix_tests {
-        use std::io::{Cursor, ErrorKind, Read};
-
         use super::*;
-
-        struct InterruptOnceReader {
-            interrupted: bool,
-            inner: Cursor<Vec<u8>>,
-        }
-
-        impl Read for InterruptOnceReader {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                if !self.interrupted {
-                    self.interrupted = true;
-                    return Err(std::io::Error::new(ErrorKind::Interrupted, "retry"));
-                }
-                self.inner.read(buf)
-            }
-        }
-
-        struct FloodReader {
-            remaining: usize,
-            chunk: Vec<u8>,
-        }
-
-        impl Read for FloodReader {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                let n = buf.len().min(self.remaining).min(self.chunk.len());
-                buf[..n].copy_from_slice(&self.chunk[..n]);
-                self.remaining -= n;
-                Ok(n)
-            }
-        }
-
-        #[test]
-        fn read_bounded_line_handles_within_exact_over_and_eof() {
-            let mut out = Vec::new();
-            let mut within = BufReader::new(Cursor::new(b"abc\n".to_vec()));
-            assert_eq!(read_bounded_line(&mut within, &mut out, 8), Ok(4));
-            assert_eq!(out, b"abc\n");
-
-            out.clear();
-            let mut exact = BufReader::new(Cursor::new(b"abcd\n".to_vec()));
-            assert_eq!(read_bounded_line(&mut exact, &mut out, 5), Ok(5));
-            assert_eq!(out, b"abcd\n");
-
-            out.clear();
-            let mut over = BufReader::new(Cursor::new(b"abcdef\n".to_vec()));
-            let err = read_bounded_line(&mut over, &mut out, 5).expect_err("must reject over");
-            assert!(err.contains("exceeded 5 bytes"), "got: {err}");
-
-            out.clear();
-            let mut no_nl = BufReader::new(Cursor::new(b"abc".to_vec()));
-            assert_eq!(read_bounded_line(&mut no_nl, &mut out, 5), Ok(3));
-            assert_eq!(out, b"abc");
-
-            out.clear();
-            let mut over_no_nl = BufReader::new(Cursor::new(b"abcdef".to_vec()));
-            let err = read_bounded_line(&mut over_no_nl, &mut out, 5).expect_err("must reject");
-            assert!(err.contains("exceeded 5 bytes"), "got: {err}");
-        }
-
-        #[test]
-        fn read_bounded_line_retries_interrupted_and_enforces_max_request_bytes() {
-            let mut out = Vec::new();
-            let mut interrupted = BufReader::new(InterruptOnceReader {
-                interrupted: false,
-                inner: Cursor::new(b"hi\n".to_vec()),
-            });
-            assert_eq!(read_bounded_line(&mut interrupted, &mut out, 16), Ok(3));
-            assert_eq!(out, b"hi\n");
-
-            out.clear();
-            let mut flood = BufReader::new(FloodReader {
-                remaining: MAX_REQUEST_BYTES + 1,
-                chunk: vec![b'a'; 8192],
-            });
-            let err = read_bounded_line(&mut flood, &mut out, MAX_REQUEST_BYTES)
-                .expect_err("must enforce MAX_REQUEST_BYTES");
-            assert!(
-                err.contains(&format!("exceeded {MAX_REQUEST_BYTES} bytes")),
-                "got: {err}"
-            );
-        }
 
         #[test]
         fn socket_parent_dir_and_existing_meta_guards_enforce_ownership_and_mode() {

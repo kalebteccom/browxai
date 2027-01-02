@@ -15,7 +15,7 @@ struct HeldMouseButton: Equatable {
     let x: Double
     let y: Double
     /// The connection that pressed it. Nil once moves no longer drag with it:
-    /// that connection ended, or a refused `up` was followed by a release.
+    /// that connection ended, or the button read up after a refused `up`.
     var connection: Int?
     /// Set once an `up` for this button was refused.
     var upRefused = false
@@ -43,10 +43,14 @@ struct HeldMouseLedger: Equatable {
         held.removeAll { $0.button == name }
     }
 
-    /// An `up` for `button` was refused.
-    mutating func upRefused(_ button: String) {
+    /// An `up` for `button` was refused. `lift` releases the button in place and says
+    /// whether it could. It runs only for a button that `connection` pressed itself.
+    mutating func upRefused(_ button: String, connection: Int, lift: (HeldMouseButton) -> Bool) {
         let name = Self.canonical(button)
-        for i in held.indices where held[i].button == name { held[i].upRefused = true }
+        for i in held.indices.reversed() where held[i].button == name {
+            held[i].upRefused = true
+            if held[i].connection == connection && lift(held[i]) { held.remove(at: i) }
+        }
     }
 
     /// `connection` ended. Its buttons stay held for a Stop: forgetting one

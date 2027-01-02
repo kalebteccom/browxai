@@ -520,7 +520,11 @@ pub struct PeerTokenSecurity {
     pub sid: String,
     pub creation_time_100ns: u64,
     pub integrity_rid: u32,
+    /// The token carries restricting SIDs (what `IsTokenRestricted` reports).
     pub is_restricted: bool,
+    /// The token was filtered at some point (`TokenHasRestrictions`). The normal
+    /// token of an administrator under UAC is one.
+    pub has_restrictions: bool,
     pub is_app_container: bool,
 }
 
@@ -530,13 +534,19 @@ pub struct ExpectedPeerPolicy<'a> {
     pub expected_sid: &'a str,
     pub expected_session: u32,
     pub min_integrity_rid: u32,
+    /// `has_restrictions` of this process's own token.
+    pub own_has_restrictions: bool,
     pub expected_pid: Option<u32>,
     pub expected_creation_time_100ns: Option<u64>,
 }
 
 /// Verify a peer process's PID, process creation time, logon session, user SID,
-/// Integrity Level (`>= min_integrity_rid`), non-restricted token, and
+/// Integrity Level (`>= min_integrity_rid`), token restrictions, and
 /// non-AppContainer posture BEFORE sending or reading a single byte.
+///
+/// A token with restricting SIDs is refused. A filtered token is refused only
+/// when this process's own token is not filtered, so two processes of one UAC
+/// administrator accept each other.
 pub fn verify_peer_security(
     policy: &ExpectedPeerPolicy<'_>,
     peer: &PeerTokenSecurity,
@@ -576,7 +586,7 @@ pub fn verify_peer_security(
             "windows-app-peer-sandbox-rejected: AppContainer peers are refused.".to_string(),
         );
     }
-    if peer.is_restricted {
+    if peer.is_restricted || (peer.has_restrictions && !policy.own_has_restrictions) {
         return Err(
             "windows-app-peer-restricted-rejected: restricted-token peers are refused.".to_string(),
         );
@@ -603,6 +613,7 @@ pub fn verify_peer_identity(
         expected_sid,
         expected_session,
         min_integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+        own_has_restrictions: false,
         expected_pid,
         expected_creation_time_100ns: None,
     };
@@ -613,6 +624,7 @@ pub fn verify_peer_identity(
         creation_time_100ns: 1,
         integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
         is_restricted: false,
+        has_restrictions: false,
         is_app_container: false,
     };
     verify_peer_security(&policy, &peer)
@@ -621,7 +633,7 @@ pub fn verify_peer_identity(
 #[cfg(windows)]
 pub mod server {
     use std::ffi::c_void;
-    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::io::{self, BufReader, Read, Write};
     use std::ptr;
 
     use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -642,11 +654,11 @@ pub mod server {
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidAcl,
         IsValidSecurityDescriptor, IsValidSid, TokenHasRestrictions, TokenIntegrityLevel,
-        TokenIsAppContainer, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_AUTO_INHERITED,
-        SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT, SE_DACL_PROTECTED,
-        SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+        TokenIsAppContainer, TokenRestrictedSids, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE,
+        ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT,
+        SE_DACL_PROTECTED, SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -664,8 +676,7 @@ pub mod server {
         CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED,
     };
 
-    use browxai_desktop_core::{dispatch_line, DesktopBackend};
-    use browxai_desktop_protocol::MAX_REQUEST_BYTES;
+    use browxai_desktop_core::{serve_connection, DesktopBackend};
 
     use crate::sha256::encode_lower_hex;
 
@@ -1000,7 +1011,7 @@ pub mod server {
         process_creation_time_100ns(unsafe { GetCurrentProcess() })
     }
 
-    /// Read full token security attributes (SID, integrity RID, restricted, AppContainer)
+    /// Read full token security attributes (SID, integrity RID, restrictions, AppContainer)
     /// for an already-open `process` handle.
     pub(crate) fn inspect_process_security(
         process: HANDLE,
@@ -1058,8 +1069,8 @@ pub mod server {
 
         let mut has_restrictions_raw: u32 = 0;
         let mut restr_len: u32 = 0;
-        // SAFETY: queries u32 TokenHasRestrictions flag into stack variable; fails closed on error.
-        let is_restricted = unsafe {
+        // SAFETY: queries u32 TokenHasRestrictions flag into stack variable.
+        unsafe {
             GetTokenInformation(
                 token,
                 TokenHasRestrictions,
@@ -1068,8 +1079,12 @@ pub mod server {
                 &mut restr_len,
             )
         }
-        .map(|()| has_restrictions_raw != 0)
-        .unwrap_or(true);
+        .map_err(|e| format!("GetTokenInformation(TokenHasRestrictions) failed: {e}"))?;
+
+        // The list `IsTokenRestricted` tests, read here so that an error refuses.
+        let restricting_buf = query_token_info_aligned(token, TokenRestrictedSids)?;
+        // SAFETY: `restricting_buf` holds a `TOKEN_GROUPS`, which starts with its u32 `GroupCount`.
+        let restricting_sids = unsafe { *(restricting_buf.as_ptr().cast::<u32>()) };
 
         let mut is_app_container_raw: u32 = 0;
         let mut ret_len: u32 = 0;
@@ -1092,7 +1107,8 @@ pub mod server {
             sid,
             creation_time_100ns,
             integrity_rid,
-            is_restricted,
+            is_restricted: restricting_sids != 0,
+            has_restrictions: has_restrictions_raw != 0,
             is_app_container,
         })
     }
@@ -1113,7 +1129,7 @@ pub mod server {
     /// alive, verify `creation_time_100ns` against `expected_creation_time_100ns`
     /// (the real defense against PID reuse, since `GetNamedPipe*ProcessId` returns
     /// the PID recorded at connect time), confirm the pipe PID query matches, and
-    /// enforce SID + session + IL + non-restricted + non-AppContainer.
+    /// enforce SID + session + IL + token restrictions + non-AppContainer.
     pub(crate) fn verify_pipe_peer_with_start_time_pin<F>(
         initial_pid: u32,
         recheck_pid: F,
@@ -1150,6 +1166,7 @@ pub mod server {
             expected_sid: &self_sec.sid,
             expected_session: self_sec.session_id,
             min_integrity_rid: self_sec.integrity_rid.max(SECURITY_MANDATORY_MEDIUM_RID),
+            own_has_restrictions: self_sec.has_restrictions,
             expected_pid,
             expected_creation_time_100ns,
         };
@@ -1596,38 +1613,6 @@ pub mod server {
         }
     }
 
-    fn read_bounded_line<R: BufRead>(
-        reader: &mut R,
-        out: &mut Vec<u8>,
-        limit: usize,
-    ) -> Result<usize, String> {
-        let mut total = 0usize;
-        loop {
-            let available = reader
-                .fill_buf()
-                .map_err(|e| format!("failed to read pipe request: {e}"))?;
-            if available.is_empty() {
-                return Ok(total);
-            }
-            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-                let take = pos + 1;
-                if take > limit - total {
-                    return Err(format!("request frame exceeded {limit} bytes"));
-                }
-                out.extend_from_slice(&available[..take]);
-                reader.consume(take);
-                return Ok(total + take);
-            }
-            let len = available.len();
-            if len > limit - total {
-                return Err(format!("request frame exceeded {limit} bytes"));
-            }
-            out.extend_from_slice(available);
-            reader.consume(len);
-            total += len;
-        }
-    }
-
     /// Create an owner-only DACL named pipe (`O:<sid>D:P(A;;GA;;;<sid>)`), accept
     /// one local same-session client, verify its SID/IL/non-restricted/non-AppContainer
     /// token, and serve JSON-RPC requests until disconnect or `close`.
@@ -1687,37 +1672,10 @@ pub mod server {
             return Err(err);
         }
 
-        const MAX_RETAINED_BUF_CAP: usize = 64 * 1024;
         let mut reader = BufReader::new(PipeStream(pipe));
-        let mut writer = PipeStream(pipe);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            if buf.capacity() > MAX_RETAINED_BUF_CAP {
-                buf.shrink_to(MAX_RETAINED_BUF_CAP);
-            }
-            let n = read_bounded_line(&mut reader, &mut buf, MAX_REQUEST_BYTES)?;
-            if n == 0 {
-                break;
-            }
-            let line = std::str::from_utf8(&buf)
-                .map_err(|_| "peer sent non-UTF-8 frame".to_string())?
-                .trim();
-            if line.is_empty() {
-                continue;
-            }
-            let (response, should_close) = dispatch_line(backend, line);
-            writer
-                .write_all(response.as_bytes())
-                .and_then(|()| writer.flush())
-                .map_err(|e| format!("failed to write pipe response: {e}"))?;
-            if should_close {
-                break;
-            }
-        }
-
+        let served = serve_connection(backend, &mut reader, &mut PipeStream(pipe));
         let _ = unsafe { DisconnectNamedPipe(pipe) };
-        Ok(())
+        served
     }
 }
 
@@ -2255,12 +2213,14 @@ mod tests {
             creation_time_100ns: 133_800_000_000_000_000,
             integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
             is_restricted: false,
+            has_restrictions: false,
             is_app_container: false,
         };
         let policy = ExpectedPeerPolicy {
             expected_sid: SAMPLE_SID,
             expected_session: 1,
             min_integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+            own_has_restrictions: false,
             expected_pid: Some(4242),
             expected_creation_time_100ns: Some(133_800_000_000_000_000),
         };
@@ -2286,6 +2246,25 @@ mod tests {
         let mut restricted = base_peer.clone();
         restricted.is_restricted = true;
         assert!(verify_peer_security(&policy, &restricted)
+            .unwrap_err()
+            .contains("restricted-rejected"));
+
+        // A filtered peer is accepted only by a process that is filtered itself.
+        let mut filtered = base_peer.clone();
+        filtered.has_restrictions = true;
+        assert!(verify_peer_security(&policy, &filtered)
+            .unwrap_err()
+            .contains("restricted-rejected"));
+        let filtered_self = ExpectedPeerPolicy {
+            own_has_restrictions: true,
+            ..policy.clone()
+        };
+        assert!(verify_peer_security(&filtered_self, &filtered).is_ok());
+        assert!(verify_peer_security(&filtered_self, &base_peer).is_ok());
+
+        // Restricting SIDs are refused whatever this process's own token is.
+        filtered.is_restricted = true;
+        assert!(verify_peer_security(&filtered_self, &filtered)
             .unwrap_err()
             .contains("restricted-rejected"));
 

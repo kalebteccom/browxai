@@ -11,6 +11,7 @@ import type { SessionEntry } from "./registry.js";
 import { DialogPolicyState } from "./dialog.js";
 import { FsPickerPolicyState } from "./fs-picker.js";
 
+const seedPopup = vi.fn(async (_page: unknown) => undefined);
 const reapply = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("./emulation.js", () => ({ reapplyAll: reapply }));
 
@@ -22,6 +23,7 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bx-post-wire-"));
   reapply.mockClear();
+  seedPopup.mockClear();
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -60,6 +62,7 @@ async function wire(mode: "attached" | "incognito", answer?: unknown) {
     downloads: { isCapturing: () => false },
     webDeviceEmulation: skip,
     deviceEmulation: {},
+    seededRandom: { applyToPopup: seedPopup },
     wsInteractive: { install: async () => undefined },
     workers: { installPageWrapper: async () => undefined, scopeToTab: () => undefined },
     secrets: null,
@@ -70,7 +73,7 @@ async function wire(mode: "attached" | "incognito", answer?: unknown) {
     workspace: { root },
   } as unknown as PostWireDeps;
   await wireContext(e, e.session, deps, []);
-  return { context, page, bindings };
+  return { context, page, bindings, entry: e };
 }
 
 describe("an ask-human picker answer", () => {
@@ -113,7 +116,7 @@ describe("permission grants at open", () => {
 
 describe("emulation reapplied to new tabs", () => {
   const tab = (opener: unknown) =>
-    Object.assign(new EventEmitter(), { opener: async () => opener });
+    Object.assign(new EventEmitter(), { opener: async () => opener, isClosed: () => false });
 
   it("attached: only popups of the session's own tab", async () => {
     const { context, page } = await wire("attached");
@@ -125,11 +128,30 @@ describe("emulation reapplied to new tabs", () => {
     await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 10));
     expect(context.newCDPSession.mock.calls).toEqual([[popup], [nested]]);
+    expect(seedPopup.mock.calls).toEqual([[popup], [nested]]);
+  });
+
+  it("attached: lists the open popups of its own tab for a later change", async () => {
+    const { context, page, entry } = await wire("attached");
+    const popup = tab(page);
+    const nested = tab(popup);
+    const closed = tab(page);
+    for (const p of [tab(null), popup, nested, closed]) context.emit("page", p);
+    await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(3));
+    closed.emit("close");
+    // The opener of `nested` is gone, and it is still the session's.
+    nested.opener = async () => null;
+    const seen: unknown[] = [];
+    await entry.popups!.each(async (p) => void seen.push(p));
+    expect(seen).toEqual([popup, nested]);
   });
 
   it("managed: every new tab", async () => {
-    const { context } = await wire("incognito");
+    const { context, entry } = await wire("incognito");
     context.emit("page", tab(null));
+    expect(entry.popups).toBeUndefined();
     await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(1));
+    // The init script on its own context covers a new tab.
+    expect(seedPopup).not.toHaveBeenCalled();
   });
 });

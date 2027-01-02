@@ -3,9 +3,14 @@
 
 import type { A11yNode } from "./a11y.js";
 import { isPresentational } from "./a11y-types.js";
-import { effectiveAriaRole } from "./aria-role.js";
+import { effectiveAriaRole, locatorRole } from "./aria-role.js";
 import type { VisibleRect } from "./bbox.js";
-import type { ElementScope, ElementSubstrate, ElementToken } from "./element-substrate-types.js";
+import type {
+  ElementQuery,
+  ElementScope,
+  ElementSubstrate,
+  ElementToken,
+} from "./element-substrate-types.js";
 import type { Actionability, SelectorStability } from "../util/action-descriptor.js";
 
 export const INTERACTIVE_ROLES = new Set([
@@ -71,7 +76,10 @@ export function isCandidateRole(node: Pick<A11yNode, "role" | "testId">): boolea
   return !isPresentational(node) && !DOCUMENT_ROLES.has(node.role);
 }
 
-export type BuiltHint = ReturnType<typeof buildSelectorHint>;
+export type BuiltHint = ReturnType<typeof buildSelectorHint> & {
+  /** The hint fits several elements and the engine has no form that picks one. */
+  ambiguous?: true;
+};
 
 /** `-1` when the selector is one the engine's query language rejects outright.
  *  An `expression` query, because the string being measured is the one `find` is
@@ -93,9 +101,9 @@ async function countMatches(
 async function tokenFor(
   elements: ElementSubstrate,
   scope: ElementScope | undefined,
-  hint: string,
+  query: ElementQuery,
 ): Promise<ElementToken | null> {
-  const resolved = await elements.resolve({ kind: "expression", expression: hint }, scope);
+  const resolved = await elements.resolve(query, scope);
   return resolved.kind === "element" ? resolved.el : null;
 }
 
@@ -104,9 +112,9 @@ async function tokenFor(
 export async function hintBoundingBox(
   elements: ElementSubstrate,
   scope: ElementScope | undefined,
-  hint: string,
+  query: ElementQuery,
 ): Promise<VisibleRect | null> {
-  const el = await tokenFor(elements, scope, hint);
+  const el = await tokenFor(elements, scope, query);
   if (!el) return null;
   const measured = await elements.bounds(el, { timeoutMs: PROBE_TIMEOUT_MS });
   if (measured.kind === "refusal" || !measured.rect) return null;
@@ -127,6 +135,8 @@ export async function hintBoundingBox(
  * - A hint that resolves to several nodes gets a disambiguator (`:visible`
  *   first, `:nth-match(..., 1)` last resort) so a caller who transcribes it into
  *   a flow-file doesn't re-introduce the hidden-duplicate `boundingBox` hang.
+ *   An engine that cannot read the disambiguator (the native ones) keeps the built
+ *   hint, marked `ambiguous`.
  */
 export async function resolveHint(
   elements: ElementSubstrate,
@@ -143,7 +153,10 @@ export async function resolveHint(
   const visibleCount = await countMatches(elements, scope, visibleHint);
   if (visibleCount === 1) return { ...built, hint: visibleHint };
   if (visibleCount > 1) return { ...built, hint: `:nth-match(${visibleHint}, 1)` };
-  return { ...built, hint: `:nth-match(${built.hint}, 1)` };
+  const firstHint = `:nth-match(${built.hint}, 1)`;
+  return (await countMatches(elements, scope, firstHint)) === 1
+    ? { ...built, hint: firstHint }
+    : { ...built, ambiguous: true };
 }
 
 /**
@@ -154,12 +167,12 @@ export async function resolveHint(
 export async function probeActionable(
   elements: ElementSubstrate,
   scope: ElementScope | undefined,
-  hint: string,
+  query: ElementQuery,
   bbox: VisibleRect | null,
 ): Promise<Actionability> {
   if (bbox === null) return "off-screen";
   try {
-    const el = await tokenFor(elements, scope, hint);
+    const el = await tokenFor(elements, scope, query);
     if (!el) return true;
     // One call, two reads, still one parallel pair inside the adapter. isEnabled
     // auto-waits to the action-timeout default (30 s) when the hint doesn't
@@ -332,7 +345,7 @@ export function buildSelectorHint(
   }
   if (node.name) {
     return {
-      hint: `role=${node.role}[name=${JSON.stringify(node.name)}]`,
+      hint: `role=${locatorRole(node.role)}[name=${JSON.stringify(node.name)}]`,
       tier: 2,
       stability: "medium",
     };
@@ -342,7 +355,7 @@ export function buildSelectorHint(
   }
   // Tier 5 fallback: role only. The agent should treat "low" as "ask a human
   // or refuse to transcribe."
-  return { hint: `role=${node.role}`, tier: 5, stability: "low" };
+  return { hint: `role=${locatorRole(node.role)}`, tier: 5, stability: "low" };
 }
 
 /** Heuristic: is this HTML `id` value likely to survive across page reloads?

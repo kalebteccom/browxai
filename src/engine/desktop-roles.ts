@@ -73,6 +73,8 @@ const LINUX: RoleTable = {
   "check box": "checkbox",
   "radio button": "radio",
   text: "textbox",
+  // GTK 4 names its entries this way.
+  "text box": "textbox",
   entry: "textbox",
   "password text": "textbox",
   label: "text",

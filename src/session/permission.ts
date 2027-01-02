@@ -34,6 +34,7 @@ export { PERMISSION_PAGE_SCRIPT } from "./permission-page-script.js";
 
 export {
   attachPermissionPolicy,
+  allowedByPolicy,
   applyCdpBaseline,
   readPermissionStates,
 } from "./permission-attach.js";

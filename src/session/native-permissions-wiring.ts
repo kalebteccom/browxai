@@ -73,7 +73,7 @@ export function buildAndroidPermissionSource(
               'use `action: "revoke"` to remove specific permissions.',
           );
         }
-        const toRevoke = trackedAndroidPermissions(handle);
+        const toRevoke = trackedAndroidPermissions(handle, appId);
         const applied: string[] = [];
         for (const perm of toRevoke) {
           try {
@@ -91,7 +91,7 @@ export function buildAndroidPermissionSource(
             // keep revoking the remaining allowlisted runtime permissions.
           }
         }
-        clearTrackedAndroidPermissions(handle);
+        clearTrackedAndroidPermissions(handle, appId);
         return { appId, action: "reset", permissions: [], applied };
       }
 
@@ -118,8 +118,8 @@ export function buildAndroidPermissionSource(
         }
       }
       if (!applied.length && notApplied.length) throw firstFailure;
-      if (req.action === "grant") recordGrantedAndroidPermissions(handle, applied);
-      else dropGrantedAndroidPermissions(handle, applied);
+      if (req.action === "grant") recordGrantedAndroidPermissions(handle, appId, applied);
+      else dropGrantedAndroidPermissions(handle, appId, applied);
 
       return {
         appId,

@@ -22,6 +22,11 @@ export interface KeyInputs {
   frameId?: string;
 }
 
+/** `path` within one generation of a shared name. */
+export function pathInGeneration(path: string, generation: number | undefined): string {
+  return generation === undefined ? path : `${path}#${generation}`;
+}
+
 export function elementKey(inputs: KeyInputs): string {
   const raw = [
     inputs.role,
@@ -76,7 +81,16 @@ export interface RefLocatorInputs {
   cut?: true;
   /** Native only: other nodes carried this test id when the ref was minted. */
   sharedId?: true;
+  /** Native only: the node has no test id and its role and name have fitted several
+   *  nodes. The value changes each time the number of them does, see
+   *  `RefRegistry.nameGenerations`. */
+  sharedName?: number;
+  /** Native only, on a text field without a test id: how many text fields the tree had. */
+  textFields?: number;
 }
+
+/** What makes two nodes namesakes. */
+export type NamedNode = Pick<KeyInputs, "role" | "name" | "frameId">;
 
 /** Refs held before the registry starts to forget old ones. */
 export const REFS_SOFT_MAX = 20_000;
@@ -85,6 +99,8 @@ export const REFS_KEEP_TREES = 8;
 /** Most mnemonic bindings held in `refByName`; older bindings are evicted
  *  so named refs cannot grow without bound or pin arbitrary refs forever. */
 export const REF_MAX_NAMES = 1_000;
+/** Most repeated names whose count is remembered; older ones are forgotten. */
+export const REF_MAX_SHARED_NAMES = 5_000;
 /** The most characters of an accessible name a ref keeps. A cut name
  *  is matched by its head, and the record is marked `cut`: two elements can share
  *  a head. The key hashes the whole name, so they are still two refs. */
@@ -144,6 +160,12 @@ export class RefRegistry {
    *  identity for the whole session. */
   private refByName = new Map<string, string>();
   private counter = 0;
+  /** A name several native nodes have had → how many had it last, and since when. */
+  private sharedNames = new Map<
+    string,
+    { count: number; generation: number; frameId: string | undefined }
+  >();
+  private generations = 0;
   /** ref → when it was last seen, least recently seen first: the tree of any
    *  kind, and the tree that was not a `watch` sample (0 for never). */
   private seenIn = new Map<string, { tree: number; read: number }>();
@@ -235,6 +257,47 @@ export class RefRegistry {
   }
   updateLocator(ref: string, locator: RefLocatorInputs): void {
     if (this.keyByRef.has(ref)) this.locatorByRef.set(ref, capInputs(locator, this.cut));
+  }
+
+  /** Count the namesakes in one whole native tree. The returned lookup gives a
+   *  node's generation once its name has been shared, else undefined. A generation
+   *  ends when the count changes and never comes back. A ref keyed by place and
+   *  generation ends with it: once a namesake came or went, the place alone does
+   *  not tell which of them stands there. A shared name that a complete tree of
+   *  its frame does not show counts as zero. */
+  nameGenerations(
+    nodes: Iterable<NamedNode>,
+    tree: { frameId: string | undefined; complete: boolean },
+  ): (node: NamedNode) => number | undefined {
+    const counts = new Map<string, number>();
+    const keyOf = ({ role, name, frameId }: NamedNode): string =>
+      elementKey({ role, name: name?.trim(), path: "", frameId });
+    // The lookup is asked for the same nodes, so each is hashed once.
+    const keys = new Map<NamedNode, string>();
+    for (const node of nodes) {
+      if (!node.name) continue;
+      const key = keyOf(node);
+      keys.set(node, key);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const generations = new Map<string, number>();
+    for (const [key, count] of counts) {
+      let seen = this.sharedNames.get(key);
+      if (!seen && count < 2) continue;
+      if (seen?.count !== count)
+        seen = { count, generation: ++this.generations, frameId: tree.frameId };
+      this.sharedNames.delete(key);
+      this.sharedNames.set(key, seen);
+      generations.set(key, seen.generation);
+    }
+    for (const [key, seen] of this.sharedNames) {
+      if (tree.complete && seen.frameId === tree.frameId && !counts.has(key)) seen.count = 0;
+    }
+    for (const key of this.sharedNames.keys()) {
+      if (this.sharedNames.size <= REF_MAX_SHARED_NAMES) break;
+      this.sharedNames.delete(key);
+    }
+    return (node) => (node.name ? generations.get(keys.get(node) ?? keyOf(node)) : undefined);
   }
 
   /**

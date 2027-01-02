@@ -490,6 +490,44 @@ describe("hardened framing, prompts, dedupe, abortReason, and dial teardown", ()
     expect(dedupeKey("human", f1, a1)).toBeNull();
   });
 
+  it("requestFrame() replaces lone surrogates in every text field and keeps whole pairs", () => {
+    const mask = <T>(v: T): T => v;
+    const human = requestFrame(
+      "req_h",
+      {
+        session: "s\ud83d",
+        timeoutMs: 1_000,
+        mask,
+        prompt: {
+          kind: "human",
+          humanKind: "choose",
+          prompt: "pick \ud83d or 😀",
+          choices: ["a\ude00", "😀"],
+        },
+      },
+      0,
+    ).frame;
+    expect(human.session).toBe("s\ufffd");
+    expect(human.prompt).toBe("pick \ufffd or 😀");
+    expect(human.choices).toEqual(["a\ufffd", "😀"]);
+    const approval = requestFrame(
+      "req_a",
+      {
+        session: "s",
+        timeoutMs: 1_000,
+        mask,
+        prompt: {
+          kind: "approval",
+          scope: "native_secret_type",
+          tool: "fill",
+          summary: "x\udc00y",
+        },
+      },
+      0,
+    ).frame;
+    expect(approval.summary).toBe("x\ufffdy");
+  });
+
   it("requestFrame() guards non-finite/non-positive timeoutMs and expiryDays", () => {
     const { frame } = requestFrame(
       "req_guard",

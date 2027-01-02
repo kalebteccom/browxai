@@ -36,6 +36,8 @@ import { attachFsPickerPolicy, type FsPickerFile } from "./fs-picker.js";
 import { prepareFsPickerRespondFiles } from "./fs-picker-respond.js";
 import { attachDeviceEmulation } from "./device-emu.js";
 import { reapplyAll as reapplyEmulation } from "./emulation.js";
+import { policyGrantsOf } from "./policy-grants.js";
+import { SessionPopups } from "./session-popups.js";
 import { bindingOwner } from "./shared-binding.js";
 import { attachDownloadCapture } from "../page/downloads.js";
 import { startUntilWatch } from "../page/until-watch.js";
@@ -308,6 +310,7 @@ export async function wireContext(
     try {
       await reapplyEmulation(ctx, page, requireCdp(sess), entry.deviceEmulation, {
         attached: entry.mode === "attached",
+        policyGrants: policyGrantsOf(entry),
       });
     } catch {
       /* best-effort */
@@ -319,6 +322,9 @@ export async function wireContext(
   await attachDeviceEmulation(ctx, entry.webDeviceEmulation, entry.secrets, owner).catch(
     () => undefined,
   );
+  const popups = entry.mode === "attached" ? new SessionPopups() : undefined;
+  entry.popups = popups;
+  if (popups) offs.push(() => popups.clear());
   const onPage = (newPage: Page): void => {
     // Best-effort: a new tab fires here. Create its own CDP session to route
     // locale/timezone/UA overrides. Errors swallowed — re-apply never breaks a
@@ -326,10 +332,14 @@ export async function wireContext(
     (async () => {
       try {
         if (entry.mode === "attached" && !(await isOwnedPopup(newPage, new Set([page])))) return;
-        const newCdp = await ctx.newCDPSession(newPage);
+        const opening = ctx.newCDPSession(newPage);
+        popups?.track(newPage, opening);
+        const newCdp = await opening;
         await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation, {
           attached: entry.mode === "attached",
+          policyGrants: policyGrantsOf(entry),
         });
+        if (entry.mode === "attached") await entry.seededRandom.applyToPopup(newPage);
       } catch {
         /* best-effort */
       }

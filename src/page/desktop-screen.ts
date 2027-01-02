@@ -174,6 +174,7 @@ export class DesktopScreen {
     const composed = composeDesktopTree(this.handle.platform, tree.root, refs, {
       frameId: window.windowId,
       prune,
+      truncated: tree.truncated !== undefined,
     });
     const view: DesktopScreenView = {
       root: composed.root,

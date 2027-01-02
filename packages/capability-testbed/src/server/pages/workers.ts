@@ -22,9 +22,11 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.pathname === '/workers/sw-ping') {
-    e.respondWith(new Response(JSON.stringify({ fromServiceWorker: true }), {
-      headers: { 'content-type': 'application/json' },
-    }));
+    // Nothing else is answered here, so a page request for sw-upstream goes to the network.
+    e.respondWith(fetch('/workers/sw-upstream').then((r) => r.json()).then((upstream) =>
+      new Response(JSON.stringify({ fromServiceWorker: true, upstream }), {
+        headers: { 'content-type': 'application/json' },
+      })));
   }
 });
 `;
@@ -42,6 +44,7 @@ export const workers: Surface = {
   <button id="spawn" data-testid="spawn-worker">spawn worker + square(7)</button>
   <button id="reg-sw" data-testid="register-sw">register service worker</button>
   <button id="sw-fetch" data-testid="sw-fetch">fetch /workers/sw-ping</button>
+  <button id="sw-upstream" data-testid="sw-upstream">fetch /workers/sw-upstream</button>
   <pre id="w-out" data-testid="worker-out"></pre>
 </section>
 `,
@@ -59,18 +62,21 @@ document.getElementById('spawn').addEventListener('click', () => {
 });
 document.getElementById('reg-sw').addEventListener('click', async () => {
   try {
-    const reg = await navigator.serviceWorker.register('/workers/sw.js', { scope: '/workers/' });
+    const reg = await navigator.serviceWorker.register('/workers/sw.js', { scope: '/' });
+    await navigator.serviceWorker.ready;
     out.textContent += 'sw-registered:' + (reg.scope || 'ok') + '\\n';
   } catch (err) { out.textContent += 'sw-error:' + err + '\\n'; }
 });
-document.getElementById('sw-fetch').addEventListener('click', async () => {
-  try {
-    const r = await fetch('/workers/sw-ping');
-    out.textContent += 'sw-ping:' + (await r.text()) + '\\n';
-  } catch (err) {
-    out.textContent += 'sw-ping-error:' + err + '\\n';
-  }
-});
+for (const [id, name] of [['sw-fetch', 'sw-ping'], ['sw-upstream', 'sw-upstream']]) {
+  document.getElementById(id).addEventListener('click', async () => {
+    try {
+      const r = await fetch('/workers/' + name);
+      out.textContent += name + ':' + (await r.text()) + '\\n';
+    } catch (err) {
+      out.textContent += name + '-error:' + err + '\\n';
+    }
+  });
+}
 `,
       },
     ),
@@ -111,6 +117,19 @@ document.getElementById('sw-fetch').addEventListener('click', async () => {
           "x-content-type-options": "nosniff",
         });
         res.end(JSON.stringify({ fromServiceWorker: false }));
+      },
+    },
+    {
+      method: "GET",
+      path: "/workers/sw-upstream",
+      handle: ({ res }) => {
+        // Fetched by the service worker to answer /workers/sw-ping, and by the page itself.
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(JSON.stringify({ source: "network" }));
       },
     },
   ],

@@ -36,8 +36,9 @@ export interface WorkerListing {
 export interface WorkerMessage {
   workerId: string;
   /** Always serialised to a string for the ring; structured-clone payloads
-   *  are `JSON.stringify`d on the page side (and silently truncated to the
-   *  payload cap). Binary `MessagePort`s are not transferred. */
+   *  are `JSON.stringify`d on the page side, buffers and typed arrays as a
+   *  `[Uint8Array 1024 bytes]` label (and silently truncated to the payload
+   *  cap). Binary `MessagePort`s are not transferred. */
   data: string;
   /** epoch ms — fixed on receipt. */
   at: number;

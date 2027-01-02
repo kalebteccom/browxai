@@ -8,6 +8,7 @@
 import type { Frame, Locator, Page } from "playwright-core";
 import type { RefRegistry } from "./refs.js";
 import { refFrameOf } from "./ref-frames.js";
+import { locatorRole } from "./aria-role.js";
 
 /** The one DOM method the attribute read needs; this module compiles without the DOM lib. */
 interface HasAttributes {
@@ -56,7 +57,7 @@ export async function uniqueElementForRef(
   const inputs = refs.locatorOf(ref);
   if (!inputs) return undefined;
   const root: Page | Frame = refFrameOf(refs, ref) ?? page;
-  const role = inputs.role as Parameters<Page["getByRole"]>[0];
+  const role = locatorRole(inputs.role) as Parameters<Page["getByRole"]>[0];
   const candidates = [
     ...(inputs.cssPath ? [root.locator(inputs.cssPath)] : []),
     ...(inputs.testId

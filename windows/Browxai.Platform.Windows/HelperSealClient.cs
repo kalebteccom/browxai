@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -293,7 +294,7 @@ public sealed class HelperSealClient : IHelperSealClient
         _stagedHelper = stagedHelper;
         _stagedHelperPath = stagedHelper.StagedExecutablePath;
         _runner = runner ?? DefaultHelperSealProcessRunner.Instance;
-        _inheritedEnv = inheritedEnv ?? SnapshotProcessEnvironment();
+        _inheritedEnv = inheritedEnv is null ? InheritedBrowxEnvironment.Snapshot() : InheritedBrowxEnvironment.Normalize(inheritedEnv);
         _timeout = timeout ?? DefaultTimeout;
         _resetTimeout = timeout ?? DefaultResetTimeout;
     }
@@ -307,7 +308,7 @@ public sealed class HelperSealClient : IHelperSealClient
         _stagedHelper = null;
         _stagedHelperPath = stagedHelperPath;
         _runner = runner;
-        _inheritedEnv = inheritedEnv ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        _inheritedEnv = InheritedBrowxEnvironment.Normalize(inheritedEnv ?? new Dictionary<string, string>(StringComparer.Ordinal));
         _timeout = timeout ?? DefaultTimeout;
         _resetTimeout = timeout ?? DefaultResetTimeout;
     }
@@ -910,19 +911,6 @@ public sealed class HelperSealClient : IHelperSealClient
             UnverifiedPermaban: [],
             EnforcedPermaban: [],
             ErrorCode: code);
-
-    private static Dictionary<string, string> SnapshotProcessEnvironment()
-    {
-        var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string k && entry.Value is string v)
-            {
-                env[k] = v;
-            }
-        }
-        return env;
-    }
 }
 
 internal sealed class HelperOutputOverflowException : Exception
@@ -963,17 +951,37 @@ public sealed class DefaultHelperSealProcessRunner : IHelperSealProcessRunner
             psi.Environment[k] = v;
         }
 
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start staged helper binary.");
+        Process? started;
+        try
+        {
+            started = Process.Start(psi);
+        }
+        catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
+        {
+            // The system refused to run the staged helper, for example under an application policy.
+            started = null;
+        }
+        if (started is null)
+        {
+            return new HelperCommandExecutionResult(-1, string.Empty, "helper-start-failed");
+        }
+        using var proc = started;
 
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         runCts.CancelAfter(timeout);
 
         try
         {
-            await proc.StandardInput.WriteAsync(stdinJson.AsMemory(), runCts.Token).ConfigureAwait(false);
-            await proc.StandardInput.FlushAsync(runCts.Token).ConfigureAwait(false);
-            proc.StandardInput.Close();
+            try
+            {
+                await proc.StandardInput.WriteAsync(stdinJson.AsMemory(), runCts.Token).ConfigureAwait(false);
+                await proc.StandardInput.FlushAsync(runCts.Token).ConfigureAwait(false);
+                proc.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // The helper exited before reading its input. Its exit code and output are the result.
+            }
 
             var stdoutTask = ReadBoundedUtf8Async(proc.StandardOutput.BaseStream, HelperSealClient.MaxStdoutBytes, runCts.Token);
             var stderrTask = ReadBoundedUtf8Async(proc.StandardError.BaseStream, MaxStderrBytes, runCts.Token);

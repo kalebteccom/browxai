@@ -40,8 +40,19 @@ export function toolRow(name: string, reg: ToolRegistration | undefined): ToolRo
 /** The schema listed when a tool has none to show: any object. */
 const OPEN_SCHEMA = { type: "object" as const, additionalProperties: true };
 
-/** A tool's input schema as JSON Schema, or undefined when it cannot be converted. */
+/** A registration does not change, so each schema is converted once. Every client's
+ *  `tools/list` covers a few hundred tools, and the daemon answers nobody meanwhile. */
+const schemas = new WeakMap<ToolRegistration, { schema: Record<string, unknown> | undefined }>();
+
+/** A tool's input schema as JSON Schema, or undefined when it cannot be converted.
+ *  The object is shared between calls: copy it before changing it. */
 export function inputSchemaOf(reg: ToolRegistration): Record<string, unknown> | undefined {
+  let known = schemas.get(reg);
+  if (!known) schemas.set(reg, (known = { schema: convertSchema(reg) }));
+  return known.schema;
+}
+
+function convertSchema(reg: ToolRegistration): Record<string, unknown> | undefined {
   try {
     const shape = reg.inputSchema ?? {};
     const schema: Record<string, unknown> = {

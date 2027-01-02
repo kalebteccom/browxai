@@ -2,11 +2,38 @@ import type { DogfoodMission } from "../missions/schema.js";
 import type { RpcFrame } from "../runtime/codex-events.js";
 
 function resultForTool(tool: string): Record<string, unknown> {
-  if (["solve_captcha", "get_totp", "get_credential"].includes(tool)) {
-    return { ok: false, error: "no provider configured; structured unavailable result" };
+  // The texts the tools themselves return with no provider, seed or adapter.
+  if (tool === "solve_captcha") {
+    return {
+      ok: false,
+      provider: null,
+      error: "no captcha provider configured — `solve_captcha` cannot delegate.",
+      hint: "Set BROWX_CAPTCHA_PROVIDER and BROWX_CAPTCHA_API_KEY.",
+    };
+  }
+  if (tool === "get_totp") {
+    return {
+      ok: false,
+      provider: "oathtool",
+      error: 'oathtool: no seed registered for account "mock"',
+      hint: "Register a seed for the account.",
+    };
+  }
+  if (tool === "get_credential") {
+    return {
+      ok: false,
+      provider: "oathtool",
+      error: "oathtool is a TOTP-only backend; it does not store username/password",
+      hint: "Pair it with another provider.",
+    };
   }
   if (tool === "canvas_query") {
-    return { ok: false, error: "no canvas adapter registered; structured no adapter result" };
+    return {
+      ok: false,
+      code: "no-adapter",
+      error:
+        "no canvas adapter registered for mock; install @browxai/plugin-mock or pass a registered adapter namespace",
+    };
   }
   if (tool.startsWith("extensions_")) {
     return { ok: false, error: "extension API unavailable in this mock/headless environment" };

@@ -57,6 +57,7 @@
     ["linux", "radio button", null, false, null, "radio", false],
     ["linux", "text", null, false, null, "textbox", false],
     ["linux", "entry", null, false, null, "textbox", false],
+    ["linux", "text box", null, false, null, "textbox", false],
     ["linux", "password text", null, false, null, "textbox", true],
     ["linux", "label", null, false, null, "text", false],
     ["linux", "static", null, false, null, "text", false],

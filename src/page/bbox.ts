@@ -32,7 +32,13 @@ const VISIBLE_RECT_FN = `function () {
         || cs.overflowX === 'hidden' || cs.overflowX === 'clip'
         || cs.overflowY === 'hidden' || cs.overflowY === 'clip';
   }
-  let b = r(this.getBoundingClientRect());
+  // A text node has no rect of its own; a range over it does.
+  let box = this;
+  if (this.nodeType === 3) {
+    box = document.createRange();
+    box.selectNodeContents(this);
+  }
+  let b = r(box.getBoundingClientRect());
   let n = this.parentElement;
   while (n) {
     const cs = getComputedStyle(n);

@@ -87,15 +87,33 @@ export const WORKERS_PAGE_SCRIPT = `(() => {
   if (!NativeWorker) return;
   var nativePost = NativeWorker.prototype.postMessage;
   var workers = new Map(); // wwId -> Worker
+  var urls = new Map(); // wwId -> script URL given at construction
   var messages = []; // {workerId, data, at} ring (capped at 500)
   var swMessages = []; // {url, data, at} ring of service-worker -> page messages
   var MAX = 500;
   var nextId = 1;
 
+  // Binary data is described, not copied: as JSON one typed array is an object
+  // with a key per element, built on the page's main thread for every message.
+  function binaryLabel(v) {
+    if (typeof v !== "object" || v === null) return null;
+    var tag = Object.prototype.toString.call(v).slice(8, -1);
+    if (ArrayBuffer.isView(v) || tag === "ArrayBuffer" || tag === "SharedArrayBuffer") {
+      return "[" + tag + " " + v.byteLength + " bytes]";
+    }
+    return null;
+  }
+
   function serialise(payload) {
     var data;
     try {
-      data = typeof payload === "string" ? payload : JSON.stringify(payload);
+      data = typeof payload === "string" ? payload : binaryLabel(payload);
+      if (data === null) {
+        data = JSON.stringify(payload, function (_key, v) {
+          var label = binaryLabel(v);
+          return label === null ? v : label;
+        });
+      }
     } catch (_) {
       data = "[unserialisable]";
     }
@@ -123,10 +141,17 @@ export const WORKERS_PAGE_SCRIPT = `(() => {
   } catch (_) {}
 
   function Wrapped(scriptURL, opts) {
-    var w = arguments.length > 1 ? new NativeWorker(scriptURL, opts) : new NativeWorker(scriptURL);
+    // Like the native constructor: refuse a call without new, and give a
+    // subclass instance the subclass prototype.
+    if (!new.target) {
+      throw new TypeError("Failed to construct 'Worker': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+    }
+    var args = arguments.length > 1 ? [scriptURL, opts] : [scriptURL];
+    var w = Reflect.construct(NativeWorker, args, new.target === Wrapped ? NativeWorker : new.target);
     var id = "ww-" + (nextId++);
     workers.set(id, w);
-    try { w.__browxId = id; } catch (_) {}
+    // The script URL can't be read back from a Worker on most engines.
+    try { urls.set(id, String(scriptURL && scriptURL.href ? scriptURL.href : scriptURL || "")); } catch (_) {}
     // Mirror every message-from-worker into the ring. We use addEventListener
     // (not onmessage) so we don't fight with app-side onmessage handlers.
     try {
@@ -142,17 +167,10 @@ export const WORKERS_PAGE_SCRIPT = `(() => {
     list: function () {
       var out = [];
       workers.forEach(function (w, id) {
-        // We can't get the scriptURL back from a Worker after construction
-        // in all browsers — fall back to the recorded url if we tracked it,
-        // else the empty string. (Chromium DOES expose it via internal slot
-        // but not via any public API; we track it at construction via the
-        // initial scriptURL argument — see __browxWorkers._urls.
-        var url = (window.__browxWorkers._urls && window.__browxWorkers._urls.get(id)) || "";
-        out.push({ workerId: id, url: url });
+        out.push({ workerId: id, url: urls.get(id) || "" });
       });
       return out;
     },
-    _urls: new Map(),
     post: function (id, msg) {
       var w = workers.get(id);
       if (!w) return { ok: false, error: "no worker with id " + id };
@@ -185,23 +203,6 @@ export const WORKERS_PAGE_SCRIPT = `(() => {
       return out;
     },
   };
-
-  // Track scriptURL at construction. We can't get it post-hoc on most engines.
-  var origWrapped = Wrapped;
-  window.Worker = function (scriptURL, opts) {
-    var w = arguments.length > 1 ? origWrapped(scriptURL, opts) : origWrapped(scriptURL);
-    try {
-      var id = w.__browxId;
-      if (id) {
-        var url = "";
-        try { url = String(scriptURL && scriptURL.href ? scriptURL.href : scriptURL || ""); } catch (_) {}
-        window.__browxWorkers._urls.set(id, url);
-      }
-    } catch (_) {}
-    return w;
-  };
-  window.Worker.prototype = NativeWorker.prototype;
-  try { Object.defineProperty(window.Worker, "name", { value: "Worker" }); } catch (_) {}
 })();`;
 
 // ---------------------------------------------------------------------------

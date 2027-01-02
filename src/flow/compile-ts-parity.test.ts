@@ -4,6 +4,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { evaluatePredicate, type Predicate } from "../util/predicates.js";
 import { compileFlowToMcp } from "./compile-mcp.js";
+import { locatorExprFromSelector } from "./compile-primitives.js";
 import { compileFlowToTs } from "./compile-ts.js";
 import { parseFlowDocument } from "./yaml.js";
 import type { FlowDocument, FlowStep } from "./schema.js";
@@ -212,6 +213,13 @@ describe("compiled predicate, locator, and extract hardening", () => {
     expect(code).toContain('page.getByRole("button", { name: "a\\\\\\"b" })');
     expect(code).toContain('["__proto__"]:');
     expect(code).toContain("const step_foo_root_2: unknown =");
+  });
+
+  it("names an image by the role Playwright knows", () => {
+    expect(locatorExprFromSelector('role=image[name="Logo"]')).toBe(
+      'page.getByRole("img", { name: "Logo" })',
+    );
+    expect(locatorExprFromSelector("role=image")).toBe('page.getByRole("img")');
   });
 });
 

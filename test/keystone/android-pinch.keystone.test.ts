@@ -37,7 +37,7 @@ async function callJson<T = Record<string, unknown>>(
   return { raw, body: JSON.parse(raw) as T };
 }
 
-async function waitForFile(filePath: string, timeoutMs = 4_000): Promise<void> {
+async function waitForFile(filePath: string, timeoutMs = 30_000): Promise<void> {
   await waitFor(() => existsSync(filePath), {
     timeoutMs,
     intervalMs: 25,
@@ -254,6 +254,14 @@ describePosix("android-pinch keystone (RFC 0018 S2 stand-in adb)", () => {
     process.env.BROWX_ANDROID_APP_ID = "com.acme.app";
     process.env.BROWX_ANDROID_PINCH_DEX_PATH = dexPath;
 
+    // Each adb call starts a Node process, and on a busy CI host a pinch makes enough of
+    // them to pass the default 5 s deadline. That would end it before the focus check does.
+    const config = await callJson<{ ok?: boolean }>(server, "set_config", {
+      scope: "user",
+      patch: { actionTimeoutMs: 60_000 },
+    });
+    expect(config.body.ok, config.raw).toBe(true);
+
     const open = await callJson<{ ok?: boolean }>(server, "open_session", {
       session: "phys-pinch",
       engine: "android-app",
@@ -281,7 +289,7 @@ describePosix("android-pinch keystone (RFC 0018 S2 stand-in adb)", () => {
       rmSync(sentinelPath, { force: true });
       fakeAdb.update({
         foreground: "com.acme.app/.MainActivity",
-        pinchDelayMs: 5_000,
+        pinchDelayMs: 30_000,
         pinchFakePid: 9393,
         pinchStartedSentinelPath: sentinelPath,
       });

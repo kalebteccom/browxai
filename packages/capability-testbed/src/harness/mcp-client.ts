@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import type { BrowxaiResult, McpClientAdapter } from "./types.js";
+import type { BrowxaiResult, ListingClient } from "./types.js";
 
 /** Walk up from this module to the workspace root, identified by the
  *  `pnpm-workspace.yaml` marker. Anchored on `import.meta.url` rather than
@@ -26,19 +26,36 @@ interface CreateMcpClientOptions {
   readonly workspace: string;
   readonly capabilities: readonly string[];
   readonly headless: boolean;
+  /** Server default engine, so the sessions an exercise opens itself use it too. */
+  readonly engine: string;
 }
 
-function cleanChildEnv(opts: CreateMcpClientOptions): Record<string, string> {
+/** BROWX_CHANNEL passes through: on a machine without Google Chrome a session
+ *  with no channel is refused, and BROWX_CHANNEL=chromium is the opt-in. */
+function isInheritedBrowxKey(key: string): boolean {
+  return key.startsWith("BROWX_") && key !== "BROWX_CHANNEL";
+}
+
+/** Drop the operator's BROWX_* settings from `env`, all but the channel. */
+export function stripBrowxEnv(env: NodeJS.ProcessEnv = process.env): void {
+  for (const key of Object.keys(env)) {
+    if (isInheritedBrowxKey(key)) delete env[key];
+  }
+}
+
+export function cleanChildEnv(
+  opts: CreateMcpClientOptions,
+  parent: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    // BROWX_CHANNEL passes through: on a machine without Google Chrome a session
-    // with no channel is refused, and BROWX_CHANNEL=chromium is the opt-in.
-    if ((key.startsWith("BROWX_") && key !== "BROWX_CHANNEL") || value === undefined) continue;
+  for (const [key, value] of Object.entries(parent)) {
+    if (isInheritedBrowxKey(key) || value === undefined) continue;
     env[key] = value;
   }
   env.BROWX_WORKSPACE = opts.workspace;
   env.BROWX_CAPABILITIES = opts.capabilities.join(",");
   env.BROWX_HEADLESS = opts.headless ? "1" : "0";
+  env.BROWX_ENGINE = opts.engine;
   // The harness covers every tool, so it lists every tool too, whatever the default is.
   env.BROWX_TOOL_LIST = "all";
   return env;
@@ -67,7 +84,7 @@ function textData(content: unknown): unknown | undefined {
 
 export async function createMcpClient(
   opts: CreateMcpClientOptions,
-): Promise<McpClientAdapter> {
+): Promise<ListingClient> {
   const cliPath = join(repoRoot, "dist", "cli.js");
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -94,8 +111,20 @@ export async function createMcpClient(
     };
   }
 
+  async function listTools(): Promise<string[]> {
+    const names: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await mcp.listTools(cursor === undefined ? {} : { cursor });
+      names.push(...page.tools.map((tool) => tool.name));
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return names;
+  }
+
   return {
     callTool,
+    listTools,
     open_session: (args) => callTool("open_session", args),
     close_session: (args) => callTool("close_session", args),
     close_sessions: (args) => callTool("close_sessions", args),

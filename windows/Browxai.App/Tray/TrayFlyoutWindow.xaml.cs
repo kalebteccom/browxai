@@ -42,7 +42,7 @@ public sealed partial class TrayFlyoutWindow : Window
     private const uint DwmwaWindowCornerPreference = 33;
     private const uint DwmwcpRound = 2;
 
-    private readonly AppStrings _strings;
+    private AppStrings _strings;
     private readonly TrayFlyoutVisibilityController _visibility = new(useMouseDismissHook: false);
     private TrayFlyoutViewModel _viewModel;
     private TrayAnchorMetrics? _lastAnchor;
@@ -70,6 +70,14 @@ public sealed partial class TrayFlyoutWindow : Window
 
         ApplyViewModel(_viewModel);
         AppWindow.Hide();
+    }
+
+    /// <summary>Switch the fixed labels to another language. Rows follow on the next view model.</summary>
+    public void SetStrings(AppStrings strings)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        _strings = strings;
+        ApplyLocalizedStaticLabels();
     }
 
     private void ApplyLocalizedStaticLabels()

@@ -50,6 +50,16 @@ function mockPage(): { page: Page; calls: Recorded[] } {
 }
 
 describe("locatorFor — provenance routing", () => {
+  it("looks an image up by the role Playwright knows, from a ref and from a hint", () => {
+    const { page, calls } = mockPage();
+    const refs = new RefRegistry();
+    const ref = refs.forKey("img", { role: "image", name: "Logo", source: "a11y" });
+    locatorFor(page, refs, { ref });
+    locatorFor(page, refs, { selector: 'role=image[name="Logo"]' });
+    const img = { method: "getByRole", role: "img", options: { name: "Logo" } };
+    expect(calls).toEqual([img, img]);
+  });
+
   it("routes testId refs to the attribute-CSS form for any source", () => {
     const { page, calls } = mockPage();
     const refs = new RefRegistry();

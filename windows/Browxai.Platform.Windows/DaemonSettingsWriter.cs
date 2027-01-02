@@ -1341,7 +1341,7 @@ public static class SettingsSavePostActionCoordinator
         Func<bool> isDaemonRunning,
         Func<bool> isShuttingDown,
         Func<Task> stopDaemonAsync,
-        Func<Task<bool>> startDaemonAsync,
+        Func<Task<DaemonStartResult>> startDaemonAsync,
         OperatorDesktopLists? updatedDesktopLists,
         Func<OperatorDesktopLists, CancellationToken, Task<bool>>? sendDesktopListsAsync,
         DesktopListsSyncTracker? syncTracker,
@@ -1358,9 +1358,9 @@ public static class SettingsSavePostActionCoordinator
                 {
                     var started = await startDaemonAsync().ConfigureAwait(false);
                     return new SettingsPostWriteOutcome(
-                        DaemonRestarted: started,
+                        DaemonRestarted: started == DaemonStartResult.Started,
                         LivePushed: false,
-                        PostWriteFailed: !started);
+                        PostWriteFailed: started == DaemonStartResult.Failed);
                 }
                 return new SettingsPostWriteOutcome(
                     DaemonRestarted: false,

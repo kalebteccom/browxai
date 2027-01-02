@@ -128,6 +128,41 @@ public sealed class WindowsConcurrencyLifecycleTests
     }
 
     [Fact]
+    public void HostCoordinatorShowsTheServiceStateAtTheTimeOfTheUiUpdate()
+    {
+        var code = ReadNormalizedCode("windows", "Browxai.App", "Host", "HostCoordinator.cs");
+        var startIdx = code.IndexOf("private async Task<DaemonStartResult> StartDaemonActionAsync()", StringComparison.Ordinal);
+        Assert.True(startIdx >= 0);
+        var body = ExtractBraceBalancedBody(code, startIdx);
+
+        Assert.Contains("_daemonState = supervisor.DaemonState;", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outcome.RuntimeState", body, StringComparison.Ordinal);
+        Assert.Contains("DaemonStartFeedbackModel.FailureKey(outcome.Result)", body, StringComparison.Ordinal);
+        Assert.Contains("return outcome.Result;", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HostCoordinatorStopsTheDesktopHelperOffTheUiThread()
+    {
+        var code = ReadNormalizedCode("windows", "Browxai.App", "Host", "HostCoordinator.cs");
+        var stopIdx = code.IndexOf("private async Task StopDesktopHelperActionAsync()", StringComparison.Ordinal);
+        Assert.True(stopIdx >= 0);
+        var body = ExtractBraceBalancedBody(code, stopIdx);
+
+        Assert.Contains("Task.Run(() => supervisor.StopDesktopHelper())", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WizardAndHealthTakeTheStartFailureMessageFromTheStartResult()
+    {
+        var wizard = ReadNormalizedCode("windows", "Browxai.App", "Wizard", "WizardWindow.xaml.cs");
+        var health = ReadNormalizedCode("windows", "Browxai.App", "Settings", "Panes", "HealthPane.xaml.cs");
+
+        Assert.Contains("DaemonStartFeedbackModel.FailureKey(result)", wizard, StringComparison.Ordinal);
+        Assert.Contains("DaemonStartFeedbackModel.FailureKey(result)", health, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void OperatorPipeServerGuardsDisposalAtomicallyAndAvoidsWriterAndUiDeadlockRaces()
     {
         var code = ReadNormalizedCode("windows", "Browxai.Platform.Windows", "OperatorPipeServer.cs");

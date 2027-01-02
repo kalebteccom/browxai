@@ -43,7 +43,7 @@
 // Server-side this file mints the init script (one constant — same shape as
 // `BROWX_PAGE_STUB`) and exposes a registry the MCP handlers can call.
 
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import { contextBindingBudget, type BindingHost } from "../session/context-binding-budget.js";
 import { boundPageCall } from "../util/deadline.js";
 import { WS_MAX_URL_CHARS } from "../util/endpoint-urls.js";
@@ -184,6 +184,23 @@ export class WsInteractiveRegistry {
     return opts?.scopePage ? [opts.scopePage] : page.context().pages();
   }
 
+  /** Run `call` in each page and in the frames it already has. The boot script
+   *  covers a document loaded later. A failure counts only in `page`. */
+  private async inEveryFrame(
+    page: Page,
+    opts: WsInstallOptions | undefined,
+    label: string,
+    call: (target: Page | Frame) => Promise<unknown>,
+  ): Promise<void> {
+    await call(page);
+    for (const p of this.pagesOf(page, opts)) {
+      if (p !== page) await boundPageCall(call(p), label, () => undefined);
+      const main = p.mainFrame();
+      const children = p.frames().filter((f) => f !== main);
+      await Promise.all(children.map((f) => boundPageCall(call(f), label, () => undefined)));
+    }
+  }
+
   private async syncBootInitScript(target: BindingHost): Promise<void> {
     await contextBindingBudget.installInitScript(
       target,
@@ -210,6 +227,13 @@ export class WsInteractiveRegistry {
       await boundPageCall(p.evaluate(WS_PAGE_SCRIPT), "ws-interactive-page-inject", () => {
         log.warn("ws-interactive: timed out injecting init script into existing page; skipping");
       });
+      const main = p.mainFrame();
+      const children = p.frames().filter((f) => f !== main);
+      await Promise.all(
+        children.map((f) =>
+          boundPageCall(f.evaluate(WS_PAGE_SCRIPT), "ws-interactive-frame-inject", () => undefined),
+        ),
+      );
     }
   }
 
@@ -255,17 +279,13 @@ export class WsInteractiveRegistry {
     const target = this.targetOf(page, opts);
     await this.syncBootInitScript(target);
     const payload = { pattern: key, mode, replacement: replacement ?? null };
-    const applyToPage = (p: Page) =>
-      p.evaluate(({ pattern, mode: m, replacement: rep }) => {
+    await this.inEveryFrame(page, opts, "ws-interactive-sync-intercept", (t) =>
+      t.evaluate(({ pattern, mode: m, replacement: rep }) => {
         const w = globalThis.__browxWs;
         if (!w) return;
         w.intercept(pattern, m, rep);
-      }, payload);
-    await applyToPage(page);
-    for (const p of this.pagesOf(page, opts)) {
-      if (p === page) continue;
-      await boundPageCall(applyToPage(p), "ws-interactive-sync-intercept", () => undefined);
-    }
+      }, payload),
+    );
     return { key, active: this.list() };
   }
 
@@ -291,18 +311,14 @@ export class WsInteractiveRegistry {
     }
     await this.syncBootInitScript(target);
     const payload = { pattern: sel.pattern ?? null };
-    const clearOnPage = (p: Page) =>
-      p.evaluate(({ pattern }) => {
+    await this.inEveryFrame(page, opts, "ws-interactive-sync-unintercept", (t) =>
+      t.evaluate(({ pattern }) => {
         const w = globalThis.__browxWs;
         if (!w) return;
         if (pattern === null) w.unintercept(undefined);
         else w.unintercept(pattern);
-      }, payload);
-    await clearOnPage(page);
-    for (const p of this.pagesOf(page, opts)) {
-      if (p === page) continue;
-      await boundPageCall(clearOnPage(p), "ws-interactive-sync-unintercept", () => undefined);
-    }
+      }, payload),
+    );
     return { removed, active: this.list() };
   }
 

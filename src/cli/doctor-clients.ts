@@ -16,9 +16,11 @@ import {
   codexBrowxaiSpans,
   existingFileMode,
   extractStringEnv,
+  otherCodexLines,
   parseCodexClientEntry,
   parseCodexEnvFromSpans,
   parseJsonClientEntry,
+  plainRecord,
   readBoundedClientConfig,
   replaceConfigAtomically,
   resolveRealConfigTarget,
@@ -179,7 +181,8 @@ export function planClientEntryUpdate(
     }
     const existingEnv = parseCodexEnvFromSpans(lines, spans);
     const merged: ServerEntry = { ...entry, env: { ...existingEnv, ...entry.env } };
-    const after = rewriteCodexLines(lines, spans, codexToml(merged).split("\n"));
+    const section = [...codexToml(merged).split("\n"), ...otherCodexLines(lines, spans.main)];
+    const after = rewriteCodexLines(lines, spans, section);
     if (after === before) return { kind: "unchanged", id, path };
     return { kind: "update", id, path, before, after, entry: merged };
   }
@@ -200,12 +203,12 @@ export function planClientEntryUpdate(
   }
   const serverMap = servers as Record<string, unknown>;
   const prevRaw = serverMap.browxai;
-  const existingEnv =
-    prevRaw && typeof prevRaw === "object" && !Array.isArray(prevRaw)
-      ? extractStringEnv((prevRaw as Record<string, unknown>).env)
-      : {};
-  const merged: ServerEntry = { ...entry, env: { ...existingEnv, ...entry.env } };
-  doc.mcpServers = { ...serverMap, browxai: merged };
+  const prev = plainRecord(prevRaw);
+  const merged: ServerEntry = { ...entry, env: { ...extractStringEnv(prev.env), ...entry.env } };
+  // Settings the client reads and browxai does not write, and env values that are
+  // not strings, stay as they are.
+  const env = { ...plainRecord(prev.env), ...merged.env };
+  doc.mcpServers = { ...serverMap, browxai: { ...prev, ...merged, env } };
   const after = JSON.stringify(doc, null, 2) + "\n";
   if (after === before) return { kind: "unchanged", id, path };
   return { kind: "update", id, path, before, after, entry: merged };

@@ -350,6 +350,49 @@ describe("grant_permissions on an ask-human policy", () => {
   );
 });
 
+describe("grant_permissions scope", () => {
+  it(
+    "covers the page's own origin, and a second grant replaces the first",
+    async () => {
+      const call = await start(DEFAULT_CAPS);
+      const session = "ks-grant-origin";
+      await call("open_session", { session, mode: "incognito" });
+      const stateOf = async (permission: string) => {
+        const r = await call<{ states: Record<string, string> }>("permission_state", {
+          session,
+          permissions: [permission],
+        });
+        return r.states[permission];
+      };
+      const grant = async (permission: string) => {
+        const r = await call<{ ok: boolean }>("grant_permissions", {
+          session,
+          permissions: [permission],
+        });
+        expect(r.ok).toBe(true);
+      };
+      const first = `${fixture.url}/`;
+      const second = first.replace("127.0.0.1", "localhost");
+
+      await call("navigate", { session, url: first });
+      await grant("geolocation");
+      expect(await stateOf("geolocation")).toBe("granted");
+
+      await call("navigate", { session, url: second });
+      expect(await stateOf("geolocation")).not.toBe("granted");
+      await grant("geolocation");
+      await grant("camera");
+      expect(await stateOf("camera")).toBe("granted");
+      expect(await stateOf("geolocation")).not.toBe("granted");
+
+      // The first origin keeps its own grant.
+      await call("navigate", { session, url: first });
+      expect(await stateOf("geolocation")).toBe("granted");
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});
+
 describe("open_session reopening an ask-human session name", () => {
   const reopen = (call: Call, session: string, extra: Record<string, unknown> = {}) =>
     call<Refusal & { session?: string }>("open_session", { session, mode: "incognito", ...extra });

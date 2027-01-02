@@ -50,10 +50,16 @@ export function claudeCodeConfigPath(sys: ClientSystem): string {
   return join(sys.home, ".claude.json");
 }
 
+/** `raw` when it is a plain JSON object, else an empty one. */
+export function plainRecord(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
 export function extractStringEnv(raw: unknown): Record<string, string> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(plainRecord(raw))) {
     if (typeof v === "string") out[k] = v;
   }
   return out;
@@ -144,6 +150,9 @@ export function parseCodexEnvFromSpans(
   const env: Record<string, string> = {};
   for (const line of lines.slice(spans.main.start + 1, spans.main.end)) {
     Object.assign(env, parseInlineTomlEnv(line));
+    const dotted = /^\s*env\s*\.(.*)$/.exec(line);
+    const pair = dotted && parseTomlKvLine(dotted[1]!);
+    if (pair) env[pair[0]] = pair[1];
   }
   for (const sub of spans.envTables) {
     for (const line of lines.slice(sub.start + 1, sub.end)) {
@@ -177,6 +186,29 @@ export function parseCodexClientEntry(raw: string): ParsedRawClientEntry | undef
     }
   }
   return command ? { command, args, env: parseCodexEnvFromSpans(lines, spans) } : undefined;
+}
+
+/** How many more `[` than `]` a TOML line opens, outside strings and comments. */
+function openBrackets(line: string): number {
+  const bare = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "").replace(/#.*$/, "");
+  return bare.split("[").length - bare.split("]").length;
+}
+
+/** The lines of the `browxai` section that set anything but `command`, `args` and
+ *  `env`, which the rewrite replaces. A value can span lines inside brackets. */
+export function otherCodexLines(lines: readonly string[], main: LineSpan): string[] {
+  const kept: string[] = [];
+  let open = 0;
+  for (const line of lines.slice(main.start + 1, main.end)) {
+    if (open > 0 || /^\s*(?:command|args|env)\s*[=.]/.test(line)) {
+      open = Math.max(0, open + openBrackets(line));
+    } else {
+      kept.push(line);
+    }
+  }
+  while (kept[0]?.trim() === "") kept.shift();
+  while (kept.at(-1)?.trim() === "") kept.pop();
+  return kept;
 }
 
 export function rewriteCodexLines(

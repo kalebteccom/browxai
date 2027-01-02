@@ -704,14 +704,17 @@ public static class WindowsSecurityPrimitives
     ///    <paramref name="expectedStartTime100ns"/> when supplied (binding the check to the exact
     ///    process instance even if a PID is later recycled).
     /// 4. Verifies user SID == current user SID, logon session == current logon session,
-    ///    Integrity Level &gt;= current process IL, <c>!TokenHasRestrictions</c>, and <c>!TokenIsAppContainer</c>.
+    ///    Integrity Level &gt;= current process IL, <see cref="IsPeerRestrictionRefused"/>, and <c>!TokenIsAppContainer</c>.
+    /// 5. Runs <paramref name="extraCheck"/> (open peer handle, creation time) when supplied and re-queries
+    ///    the PID once more. A non-null return value is the refusal code.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static PeerVerificationResult VerifyPeerProcessSecurity(
         uint peerPid,
         uint? expectedPid = null,
         ulong? expectedStartTime100ns = null,
-        Func<uint?>? requeryPid = null)
+        Func<uint?>? requeryPid = null,
+        Func<SafeProcessHandle, ulong, string?>? extraCheck = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -766,36 +769,52 @@ public static class WindowsSecurityPrimitives
             return PeerVerificationResult.Failure("peer-token-open-failed");
         }
         using var peerToken = new SafeAccessTokenHandle(peerTokenPtr);
-        using var ownToken = OpenCurrentProcessToken();
 
-        var ownSid = ReadTokenUserSid(ownToken);
-        var peerSid = ReadTokenUserSid(peerToken);
-        if (!string.Equals(ownSid, peerSid, StringComparison.OrdinalIgnoreCase))
+        var peerSid = string.Empty;
+        var peerIl = 0u;
+        var tokenRefusal = RefuseWhenTokenQueryFails(() =>
         {
-            return PeerVerificationResult.Failure("peer-sid-mismatch");
+            using var ownToken = OpenCurrentProcessToken();
+            peerSid = ReadTokenUserSid(peerToken);
+            if (!string.Equals(ReadTokenUserSid(ownToken), peerSid, StringComparison.OrdinalIgnoreCase))
+            {
+                return "peer-sid-mismatch";
+            }
+            if (ReadTokenAuthenticationId(ownToken) != ReadTokenAuthenticationId(peerToken))
+            {
+                return "peer-logon-session-mismatch";
+            }
+            peerIl = ReadTokenIntegrityLevelRid(peerToken);
+            if (peerIl < ReadTokenIntegrityLevelRid(ownToken) || peerIl < SecurityMandatoryMediumRid)
+            {
+                return "peer-integrity-too-low";
+            }
+            if (IsPeerRestrictionRefused(
+                    peerHasRestrictingSids: HasRestrictingSids(peerToken),
+                    peerHasRestrictions: ReadTokenDword(peerToken, NativeMethods.TokenHasRestrictions) != 0,
+                    ownHasRestrictions: ReadTokenDword(ownToken, NativeMethods.TokenHasRestrictions) != 0))
+            {
+                return "peer-token-restricted";
+            }
+            return ReadTokenDword(peerToken, NativeMethods.TokenIsAppContainer) != 0
+                ? "peer-token-appcontainer"
+                : null;
+        });
+        if (tokenRefusal is not null)
+        {
+            return PeerVerificationResult.Failure(tokenRefusal);
         }
 
-        var ownAuthId = ReadTokenAuthenticationId(ownToken);
-        var peerAuthId = ReadTokenAuthenticationId(peerToken);
-        if (ownAuthId != peerAuthId)
+        if (extraCheck is not null)
         {
-            return PeerVerificationResult.Failure("peer-logon-session-mismatch");
-        }
-
-        var ownIl = ReadTokenIntegrityLevelRid(ownToken);
-        var peerIl = ReadTokenIntegrityLevelRid(peerToken);
-        if (peerIl < ownIl || peerIl < SecurityMandatoryMediumRid)
-        {
-            return PeerVerificationResult.Failure("peer-integrity-too-low");
-        }
-
-        if (ReadTokenDword(peerToken, NativeMethods.TokenHasRestrictions) != 0)
-        {
-            return PeerVerificationResult.Failure("peer-token-restricted");
-        }
-        if (ReadTokenDword(peerToken, NativeMethods.TokenIsAppContainer) != 0)
-        {
-            return PeerVerificationResult.Failure("peer-token-appcontainer");
+            if (extraCheck(procHandle, creation100ns) is { } refusal)
+            {
+                return PeerVerificationResult.Failure(refusal);
+            }
+            if (requeryPid is not null && requeryPid() != peerPid)
+            {
+                return PeerVerificationResult.Failure("peer-pid-changed");
+            }
         }
 
         return PeerVerificationResult.Success(new PeerProcessIdentity(
@@ -803,6 +822,52 @@ public static class WindowsSecurityPrimitives
             creation100ns,
             peerSid,
             peerIl));
+    }
+
+    /// <summary>
+    /// Run token checks that return a refusal code or null. A query that Windows refuses is itself a
+    /// refusal, so one unreadable peer never stops the caller's accept loop.
+    /// </summary>
+    internal static string? RefuseWhenTokenQueryFails(Func<string?> checks)
+    {
+        try
+        {
+            return checks();
+        }
+        catch (InvalidOperationException)
+        {
+            return "peer-token-query-failed";
+        }
+    }
+
+    /// <summary>
+    /// <c>TokenHasRestrictions</c> is also set on the filtered token UAC gives an administrator, so it
+    /// refuses a peer only when our own token lacks it. Restricting SIDs (<c>IsTokenRestricted</c>)
+    /// always refuse.
+    /// </summary>
+    internal static bool IsPeerRestrictionRefused(
+        bool peerHasRestrictingSids,
+        bool peerHasRestrictions,
+        bool ownHasRestrictions) =>
+        peerHasRestrictingSids || (peerHasRestrictions && !ownHasRestrictions);
+
+    /// <summary>
+    /// The same test as <c>IsTokenRestricted</c>, read through <c>TokenRestrictedSids</c> so a failed
+    /// query throws and is never taken for an unrestricted token.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static bool HasRestrictingSids(SafeAccessTokenHandle token)
+    {
+        var buffer = QueryTokenInformationBuffer(token, NativeMethods.TokenRestrictedSids);
+        try
+        {
+            // TOKEN_GROUPS starts with its DWORD GroupCount.
+            return Marshal.ReadInt32(buffer) != 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 
     /// <summary>
@@ -1316,7 +1381,8 @@ public static class WindowsSecurityPrimitives
         bool requireParentDpDacl = true,
         byte[]? explicitDpBackupBytes = null,
         bool preserveTargetDacl = false,
-        Action<string>? beforeFirstCreateMoveHook = null)
+        Action<string>? beforeFirstCreateMoveHook = null,
+        Func<string, string, string?, int>? replaceFileOverride = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -1354,6 +1420,9 @@ public static class WindowsSecurityPrimitives
 
         var sddl = BuildUserOnlyFsSddl(ownerSid);
         using var sd = CreateSecurityDescriptorFromSddl(sddl);
+
+        // Needed only when the replacement ends as a plain move, which brings the temp file's own DACL.
+        using var originalDacl = preserveTargetDacl ? TryReadDaclWin32(targetPath) : null;
 
         var existingAttrs = NativeMethods.GetFileAttributesW(targetPath);
         var targetExists = existingAttrs != NativeMethods.InvalidFileAttributes;
@@ -1401,6 +1470,7 @@ public static class WindowsSecurityPrimitives
         };
 
         var swapped = false;
+        var keepCopies = false;
         try
         {
             if (useExplicitBackup)
@@ -1415,17 +1485,32 @@ public static class WindowsSecurityPrimitives
 
             if (targetExists)
             {
-                if (!NativeMethods.ReplaceFileW(
-                        targetPath,
-                        tmpPath,
-                        useExplicitBackup ? null : backupPath,
-                        NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
-                        IntPtr.Zero,
-                        IntPtr.Zero))
+                var replaceErr = ReplaceOrCompleteMoveWin32(
+                    targetPath,
+                    tmpPath,
+                    useExplicitBackup ? null : backupPath,
+                    out var completedByMove,
+                    replaceFileOverride);
+                if (replaceErr != 0)
                 {
-                    throw new IOException($"ReplaceFileW failed (err={Marshal.GetLastWin32Error()}).");
+                    // Nothing is left at the target and the new content could not be moved there: put the
+                    // previous content back. If that fails too, keep every copy on disk.
+                    if (PathIsMissingWin32(targetPath))
+                    {
+                        if (backupPath is null
+                            || !NativeMethods.MoveFileExW(backupPath, targetPath, NativeMethods.MovefileWriteThrough))
+                        {
+                            keepCopies = true;
+                        }
+                        else if (preserveTargetDacl)
+                        {
+                            _ = TryApplyDaclWin32(targetPath, originalDacl);
+                        }
+                    }
+                    throw new IOException($"ReplaceFileW failed (err={replaceErr}).");
                 }
                 swapped = true;
+                var daclKept = !completedByMove || !preserveTargetDacl || TryApplyDaclWin32(targetPath, originalDacl);
 
                 try
                 {
@@ -1452,13 +1537,15 @@ public static class WindowsSecurityPrimitives
                             throw new UnauthorizedAccessException("Backup file failed owner-only D:P ACL verification.");
                         }
                     }
-                    return PrivateFileWriteResult.Ok;
+                    return daclKept
+                        ? PrivateFileWriteResult.Ok
+                        : PrivateFileWriteResult.CommittedWithWarning("post-replace-dacl-warning");
                 }
                 catch
                 {
                     var rolledBack = rollbackOverride is not null
                         ? rollbackOverride(targetPath, backupPath)
-                        : TryRollbackFromBackupWin32(targetPath, backupPath, ownerSid, sd, preserveTargetDacl);
+                        : TryRollbackFromBackupWin32(targetPath, backupPath, ownerSid, sd, preserveTargetDacl, originalDacl);
                     return rolledBack
                         ? PrivateFileWriteResult.RolledBack("post-replace-dacl-rolled-back")
                         : PrivateFileWriteResult.CommittedWithWarning("post-replace-dacl-warning");
@@ -1507,7 +1594,7 @@ public static class WindowsSecurityPrimitives
         }
         catch
         {
-            if (!swapped)
+            if (!swapped && !keepCopies)
             {
                 TryDeleteFileQuietly(tmpPath);
                 if (createdExplicitBackup && backupPath is not null)
@@ -1518,6 +1605,115 @@ public static class WindowsSecurityPrimitives
             throw;
         }
     }
+
+    /// <summary>
+    /// <c>ReplaceFileW</c> can fail after it has already moved the replaced file away (errors 1176 and
+    /// 1177), which leaves nothing at <paramref name="targetPath"/>. In that state, finish the
+    /// replacement with a plain move and set <paramref name="completedByMove"/>. Returns 0 on success,
+    /// otherwise the <c>ReplaceFileW</c> error.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static int ReplaceOrCompleteMoveWin32(
+        string targetPath,
+        string replacementPath,
+        string? backupPath,
+        out bool completedByMove,
+        Func<string, string, string?, int>? replaceFileOverride = null)
+    {
+        completedByMove = false;
+        int err;
+        if (replaceFileOverride is not null)
+        {
+            err = replaceFileOverride(targetPath, replacementPath, backupPath);
+        }
+        else if (NativeMethods.ReplaceFileW(
+            targetPath,
+            replacementPath,
+            backupPath,
+            NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
+            IntPtr.Zero,
+            IntPtr.Zero))
+        {
+            err = 0;
+        }
+        else
+        {
+            err = Marshal.GetLastWin32Error();
+            if (err == 0)
+            {
+                err = -1;
+            }
+        }
+
+        if (err != 0
+            && PathIsMissingWin32(targetPath)
+            && NativeMethods.MoveFileExW(replacementPath, targetPath, NativeMethods.MovefileWriteThrough))
+        {
+            completedByMove = true;
+            return 0;
+        }
+        return err;
+    }
+
+    /// <summary>Read the DACL of <paramref name="path"/>, or null when it is absent or unreadable.</summary>
+    [SupportedOSPlatform("windows")]
+    private static SafeLocalAllocHandle? TryReadDaclWin32(string path)
+    {
+        var rc = NativeMethods.GetNamedSecurityInfoW(
+            path,
+            NativeMethods.SeFileObject,
+            NativeMethods.DaclSecurityInformation,
+            out _,
+            out _,
+            out _,
+            out _,
+            out var sdPtr);
+        return rc == 0 && sdPtr != IntPtr.Zero ? new SafeLocalAllocHandle(sdPtr) : null;
+    }
+
+    /// <summary>Put a DACL read by <see cref="TryReadDaclWin32"/> on the regular file now at <paramref name="path"/>.</summary>
+    [SupportedOSPlatform("windows")]
+    private static bool TryApplyDaclWin32(string path, SafeLocalAllocHandle? dacl)
+    {
+        if (dacl is null || !NativeMethods.GetSecurityDescriptorControl(dacl.DangerousGetHandle(), out var control, out _))
+        {
+            return false;
+        }
+        // Windows keeps the auto-inherited flag on write only when the request flag is set with it.
+        if ((control & NativeMethods.SeDaclAutoInherited) != 0
+            && !NativeMethods.SetSecurityDescriptorControl(
+                dacl.DangerousGetHandle(),
+                NativeMethods.SeDaclAutoInheritReq,
+                NativeMethods.SeDaclAutoInheritReq))
+        {
+            return false;
+        }
+
+        var rawHandle = NativeMethods.CreateFileWNoSec(
+            path,
+            NativeMethods.ReadControl | NativeMethods.WriteDac,
+            NativeMethods.FileShareRead | NativeMethods.FileShareWrite | NativeMethods.FileShareDelete,
+            IntPtr.Zero,
+            NativeMethods.OpenExisting,
+            NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (rawHandle == NativeMethods.InvalidHandleValue || rawHandle == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var file = new SafeFileHandle(rawHandle, ownsHandle: true);
+        return NativeMethods.GetFileInformationByHandle(file.DangerousGetHandle(), out var info)
+            && (info.dwFileAttributes & (NativeMethods.FileAttributeReparsePoint | NativeMethods.FileAttributeDirectory)) == 0
+            && NativeMethods.SetKernelObjectSecurity(
+                file.DangerousGetHandle(),
+                NativeMethods.DaclSecurityInformation,
+                dacl.DangerousGetHandle());
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool PathIsMissingWin32(string path) =>
+        NativeMethods.GetFileAttributesW(path) == NativeMethods.InvalidFileAttributes
+        && Marshal.GetLastWin32Error() is NativeMethods.ErrorFileNotFound or NativeMethods.ErrorPathNotFound;
 
     [SupportedOSPlatform("windows")]
     private static void WriteNewProtectedFileWin32(
@@ -1686,7 +1882,8 @@ public static class WindowsSecurityPrimitives
         string? backupPath,
         string ownerSid,
         SafeLocalAllocHandle dpSecurityDescriptor,
-        bool preserveTargetDacl = false)
+        bool preserveTargetDacl = false,
+        SafeLocalAllocHandle? originalDacl = null)
     {
         if (string.IsNullOrEmpty(backupPath))
         {
@@ -1697,15 +1894,13 @@ public static class WindowsSecurityPrimitives
             if (preserveTargetDacl)
             {
                 VerifyExistingFileNonReparseSingleLinkAndOwner(backupPath, ownerSid);
-                if (!NativeMethods.ReplaceFileW(
-                        targetPath,
-                        backupPath,
-                        null,
-                        NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
-                        IntPtr.Zero,
-                        IntPtr.Zero))
+                if (ReplaceOrCompleteMoveWin32(targetPath, backupPath, null, out var completedByMove) != 0)
                 {
                     return false;
+                }
+                if (completedByMove)
+                {
+                    _ = TryApplyDaclWin32(targetPath, originalDacl);
                 }
                 VerifyExistingFileNonReparseSingleLinkAndOwner(targetPath, ownerSid);
                 return true;
@@ -2097,6 +2292,7 @@ public static class WindowsSecurityPrimitives
         internal const uint TokenQuery = 0x0008;
         internal const int TokenUser = 1;
         internal const int TokenStatistics = 10;
+        internal const int TokenRestrictedSids = 11;
         internal const int TokenHasRestrictions = 21;
         internal const int TokenIntegrityLevel = 25;
         internal const int TokenIsAppContainer = 29;
@@ -2282,6 +2478,13 @@ public static class WindowsSecurityPrimitives
             IntPtr pSecurityDescriptor,
             out ushort pControl,
             out uint lpdwRevision);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetSecurityDescriptorControl(
+            IntPtr pSecurityDescriptor,
+            ushort ControlBitsOfInterest,
+            ushort ControlBitsToSet);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

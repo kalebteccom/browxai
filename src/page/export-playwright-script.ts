@@ -36,6 +36,7 @@
 // `dump_storage_state` — workspace-rooted, escape-rejected).
 
 import { secretPlaceholderName, splitSelectValue } from "../flow/interpolation.js";
+import { locatorRole } from "../util/locator-role.js";
 import { LOST_SCOPE_LABEL, locatorNameFor, locatorNames } from "./recording.js";
 import type {
   RecordedStep,
@@ -517,7 +518,7 @@ function baseLocatorExpr(hint: string): string {
     /^role=([a-zA-Z][a-zA-Z0-9-]*)\[name=("((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\]$/,
   );
   if (roleNameMatch) {
-    const role = roleNameMatch[1]!;
+    const role = locatorRole(roleNameMatch[1]!);
     const rawName = roleNameMatch[3] ?? roleNameMatch[4] ?? "";
     const name = rawName.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\");
     return `page.getByRole(${jsString(role)}, { name: ${jsString(name)} })`;
@@ -526,7 +527,7 @@ function baseLocatorExpr(hint: string): string {
   // Role-only — `role=button`. Tier-5 / low-stability shape.
   const roleOnlyMatch = s.match(/^role=([a-zA-Z][a-zA-Z0-9-]*)$/);
   if (roleOnlyMatch) {
-    return `page.getByRole(${jsString(roleOnlyMatch[1]!)})`;
+    return `page.getByRole(${jsString(locatorRole(roleOnlyMatch[1]!))})`;
   }
 
   // Fallthrough — raw locator string.

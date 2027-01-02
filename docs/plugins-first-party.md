@@ -129,18 +129,19 @@ Adapts Tldraw v2+ through the `window.editor` global that Tldraw
 exposes when an Editor component is mounted. Targets the v2 Editor API:
 `editor.getSelectedShapes()`, `editor.getViewportPageBounds()`,
 `editor.getZoomLevel()`, `editor.createShapes()`,
-`editor.deleteShapes()`, `editor.setSelectedShapes()`.
+`editor.getShape()`, `editor.deleteShapes()`,
+`editor.setSelectedShapes()`.
 
-| Tool                         | Args                                                   | Returns                                                                                                                   |
-| ---------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `tldraw.get_selected_shapes` | _(none)_                                               | `{ok, shapes: [{id, type, x, y, props}]}`                                                                                 |
-| `tldraw.get_viewport`        | _(none)_                                               | `{ok, x, y, w, h, zoom}` (page-space viewport bounds)                                                                     |
-| `tldraw.create_shape`        | `{type: string, x: number, y: number, props?: object}` | `{ok, shapeId}`, id resolved by diffing the page shape list before/after; `code:"create-failed"` if no new shape appeared |
-| `tldraw.delete_shape`        | `{shapeId: string}`                                    | `{ok, shapeId}`                                                                                                           |
-| `tldraw.select_shapes`       | `{shapeIds: string[]}`                                 | `{ok, shapeIds}`                                                                                                          |
+| Tool                         | Args                                                   | Returns                                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tldraw.get_selected_shapes` | _(none)_                                               | `{ok, shapes: [{id, type, x, y, props}]}`                                                                                                                   |
+| `tldraw.get_viewport`        | _(none)_                                               | `{ok, x, y, w, h, zoom}` (page-space viewport bounds)                                                                                                       |
+| `tldraw.create_shape`        | `{type: string, x: number, y: number, props?: object}` | `{ok, shapeId}`, id resolved by diffing the page shape list before/after; `code:"create-failed"` if no new shape appeared                                   |
+| `tldraw.delete_shape`        | `{shapeId: string}`                                    | `{ok, shapeId}`, `code:"shape-not-found"` for an unknown id, or `code:"delete-failed"` when the shape is still there (a locked shape or a read-only editor) |
+| `tldraw.select_shapes`       | `{shapeIds: string[]}`                                 | `{ok, shapeIds}`                                                                                                                                            |
 
 Error codes: `tldraw-not-loaded`, `bad-arg`, `create-failed`,
-`eval-failed`.
+`shape-not-found`, `delete-failed`, `eval-failed`.
 
 ## `@browxai/plugin-excalidraw`
 
@@ -151,13 +152,13 @@ for this plugin to find it.
 Targets `excalidrawAPI.getSceneElements()`,
 `excalidrawAPI.getAppState()`, `excalidrawAPI.updateScene()`.
 
-| Tool                         | Args                                                                                                                                                   | Returns                                                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `excalidraw.get_scene_state` | _(none)_                                                                                                                                               | `{ok, elements: [{id, type, x, y, width, height}], appState: {viewBackgroundColor, viewModeEnabled, zoom}}` |
-| `excalidraw.get_viewport`    | _(none)_                                                                                                                                               | `{ok, scrollX, scrollY, zoom}`                                                                              |
-| `excalidraw.add_element`     | `{type, x, y, width, height, ...passthrough}` (extra fields forwarded to Excalidraw verbatim; `id` minted via `crypto.randomUUID()` when not supplied) | `{ok, elementId}`                                                                                           |
-| `excalidraw.delete_element`  | `{elementId: string}`                                                                                                                                  | `{ok, elementId}`, or `code:"element-not-found"`                                                            |
-| `excalidraw.set_scroll`      | `{scrollX: number, scrollY: number}`                                                                                                                   | `{ok, scrollX, scrollY}`                                                                                    |
+| Tool                         | Args                                                                                                                                                                                     | Returns                                                                                                     |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `excalidraw.get_scene_state` | _(none)_                                                                                                                                                                                 | `{ok, elements: [{id, type, x, y, width, height}], appState: {viewBackgroundColor, viewModeEnabled, zoom}}` |
+| `excalidraw.get_viewport`    | _(none)_                                                                                                                                                                                 | `{ok, scrollX, scrollY, zoom}`                                                                              |
+| `excalidraw.add_element`     | `{type, x, y, width, height, ...passthrough}` (extra fields forwarded to Excalidraw verbatim; fields left out get its defaults; `id` minted via `crypto.randomUUID()` when not supplied) | `{ok, elementId}`                                                                                           |
+| `excalidraw.delete_element`  | `{elementId: string}`                                                                                                                                                                    | `{ok, elementId}`, or `code:"element-not-found"`                                                            |
+| `excalidraw.set_scroll`      | `{scrollX: number, scrollY: number}`                                                                                                                                                     | `{ok, scrollX, scrollY}`                                                                                    |
 
 Error codes: `excalidraw-not-loaded`, `bad-arg`, `element-not-found`,
 `eval-failed`.

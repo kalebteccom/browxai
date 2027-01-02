@@ -217,6 +217,36 @@ describe("harvestClosedShadowElements", () => {
     // Open-shadow button must not leak into the closed-only harvest.
     expect(r.entries.some((e) => e.testId === "open-btn")).toBe(false);
   });
+
+  it("finds a closed root inside an open one", async () => {
+    const inner = el("closed-widget", {
+      backendNodeId: 12,
+      shadowRoots: [
+        shadowRoot("closed", [
+          el("button", { attributes: ["data-testid", "closed-btn"], backendNodeId: 13 }),
+        ]),
+      ],
+    });
+    const openButton = el("button", {
+      attributes: ["data-testid", "open-btn"],
+      backendNodeId: 11,
+    });
+    const root: FakeNode = el("html", {
+      backendNodeId: 1,
+      children: [
+        el("app-shell", {
+          backendNodeId: 10,
+          shadowRoots: [shadowRoot("open", [openButton, el("main", { children: [inner] })])],
+        }),
+      ],
+    });
+    const r = await harvestClosedShadowElements(
+      fakeCdp({ send: async () => ({ root }) }),
+      ["data-testid"],
+      100,
+    );
+    expect(r.entries.map((e) => e.testId)).toEqual(["closed-btn"]);
+  });
 });
 
 describe("runOpenShadowWalk", () => {

@@ -83,12 +83,18 @@ export async function runGuardedPhoneInput(params: {
   }
 }
 
+/** Type `value`. Several lines span several adb calls: `assertForeground` runs
+ *  before each one after the first, which the caller has already checked. */
 export async function typePhoneTextLines(
   io: AndroidDeviceIO,
   serial: string,
   value: string,
+  assertForeground: () => Promise<void>,
 ): Promise<void> {
-  for (const args of typeTextArgs(value, serial)) await io.text(args);
+  for (const [i, args] of typeTextArgs(value, serial).entries()) {
+    if (i > 0) await assertForeground();
+    await io.text(args);
+  }
 }
 
 export function admitAndroidPhoneApp(params: {

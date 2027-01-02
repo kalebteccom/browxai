@@ -369,21 +369,47 @@ const wait_for = exercise(async (ctx) => {
     await ctx.call("text_search", { text: token, exact: true, maxMatches: 3 }),
     "text_search",
   );
-  const formVisible = payloadRecord(
-    await ctx.call("verify_visible", { selector: FORM.signup }),
-    "verify_visible",
+  // The text shows up well after the call starts, so only a real wait finds it.
+  const lateText = "late-wait-token-3e9a";
+  await evalRecord(
+    ctx,
+    `(() => {
+      setTimeout(() => {
+        const node = document.createElement("p");
+        node.setAttribute("data-testid", "late");
+        node.textContent = "${lateText}";
+        document.body.append(node);
+      }, 600);
+      return { armed: true };
+    })()`,
+    "late text setup",
   );
-  if (action.ok === false && numberAt(search, "count") === 0 && verifyOk(formVisible)) {
-    return pass("wait_for took the bounded timeout path for absent text", {
+  const late = payloadRecord(
+    await ctx.call("wait_for", { text: lateText, timeoutMs: 5_000 }),
+    "wait_for",
+  );
+  const lateShown = await evalRecord(
+    ctx,
+    `({ shown: document.querySelector('[data-testid="late"]') !== null })`,
+    "late text",
+  );
+  if (
+    action.ok === false &&
+    numberAt(search, "count") === 0 &&
+    late.ok === true &&
+    lateShown.shown === true
+  ) {
+    return pass("wait_for timed out on absent text and waited for text that came late", {
       action,
       search,
-      formVisible,
+      late,
     });
   }
-  return fail("wait_for did not report the expected absent-text timeout path", {
+  return fail("wait_for did not time out on absent text or did not wait for late text", {
     action,
     search,
-    formVisible,
+    late,
+    lateShown,
   });
 });
 

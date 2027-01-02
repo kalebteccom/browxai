@@ -35,27 +35,33 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
     UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_ValuePatternId,
 };
+use windows::Win32::UI::HiDpi::{
+    GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_PER_MONITOR_AWARE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT,
 };
 
+use browxai_desktop_core::budget::{HARD_MAX_DEPTH, HARD_MAX_NODES};
 use browxai_desktop_core::{HelperError, HelperResult, WalkBudget};
 use browxai_desktop_protocol::{
-    DesktopApp, DesktopForeground, DesktopHit, DesktopMatch, DesktopQuery, DesktopTree,
-    DesktopTreeBudget, DesktopWindow, NativePoint, NativeRect, TreeScope, DESKTOP_WINDOW_NOT_FOUND,
-    WINDOWS_APP_ELEVATED_TARGET, WINDOWS_APP_UIA_ERROR,
+    DesktopApp, DesktopElementPath, DesktopForeground, DesktopHit, DesktopMatch, DesktopQuery,
+    DesktopTree, DesktopTreeBudget, DesktopWindow, NativePoint, NativeRect, TreeScope,
+    DESKTOP_WINDOW_NOT_FOUND, WINDOWS_APP_ELEVATED_TARGET, WINDOWS_APP_UIA_ERROR,
 };
 
 use crate::identity::{
     control_type_name, display_name_from_path, format_aumid, format_hwnd, format_image_path,
     format_windows_version, integrity_is_elevated, parse_hwnd,
 };
-use crate::input::normalized_exe_basename;
+use crate::input::{normalized_exe_basename, own_input};
 use crate::tree_walk::{
-    match_query_in_tree, materialize_tree_from_walk, RawUiaNode, MAX_UIA_MATCHES,
-    MAX_UIA_TREE_DEPTH,
+    admit_node, locate_in_tree, match_query_in_tree, materialize_tree_from_walk, RawUiaNode,
+    MAX_UIA_MATCHES, MAX_UIA_TREE_DEPTH,
 };
 
 pub(crate) struct HandleGuard(pub(crate) HANDLE);
@@ -83,6 +89,23 @@ impl Drop for ComGuard {
             unsafe { CoUninitialize() };
         }
     }
+}
+
+/// Make this process per-monitor DPI aware, so window frames, screen metrics,
+/// captures and `SendInput` use the physical pixels UI Automation reports.
+/// Call it before any other window call.
+pub fn enable_per_monitor_dpi() -> Result<(), String> {
+    // SAFETY: takes a constant awareness context. It fails when the awareness is already set.
+    let set = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // SAFETY: reads the awareness of the calling thread, which follows the process.
+    let awareness = unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+    if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
+        return Ok(());
+    }
+    Err(format!(
+        "could not make the helper per-monitor DPI aware (awareness {}): {set:?}",
+        awareness.0
+    ))
 }
 
 /// Query true Windows version via `ntdll!RtlGetVersion` (unaffected by manifest shims).
@@ -217,6 +240,9 @@ pub fn ensure_not_elevated(target_pid: u32) -> HelperResult<()> {
     }
     Ok(())
 }
+
+/// Time to walk a fetched window for one element, inside the client's 10 s call limit.
+const LOCATE_MAX_MS: u64 = 4_000;
 
 const MAX_QUERY_PATH_UTF16: usize = 32_768;
 
@@ -485,12 +511,16 @@ pub(crate) fn last_input_tick() -> HelperResult<Option<u32>> {
     Ok(Some(info.dwTime))
 }
 
+/// How long the person has not used the mouse or keyboard. This helper's own
+/// input is left out.
 pub fn human_idle_ms() -> HelperResult<u64> {
     let Some(last_tick) = last_input_tick()? else {
         return Ok(0);
     };
     let now = unsafe { GetTickCount() };
-    Ok(u64::from(now.wrapping_sub(last_tick)))
+    Ok(u64::from(
+        now.wrapping_sub(own_input().person_tick(last_tick)),
+    ))
 }
 
 fn create_cache_request(uia: &IUIAutomation) -> HelperResult<IUIAutomationCacheRequest> {
@@ -574,153 +604,208 @@ fn element_runtime_id(el: &IUIAutomationElement) -> Option<Vec<i32>> {
     Some(slice.to_vec())
 }
 
-fn extract_raw_uia(
-    el: &IUIAutomationElement,
-    window_id: &str,
-    default_pid: u32,
-    depth: u32,
-    budget: &mut WalkBudget,
-    visited: &mut HashSet<Vec<i32>>,
-) -> Option<RawUiaNode> {
-    if depth > MAX_UIA_TREE_DEPTH {
-        return None;
-    }
-    if let Some(rid) = element_runtime_id(el) {
-        if !visited.insert(rid) {
-            return None;
-        }
-    }
-    // SAFETY: all cached property getters read from the COM cache built by `ElementFromHandleBuildCache`.
-    unsafe {
-        let control_type = el.CachedControlType().map(|c| c.0).unwrap_or(50025);
-        let role = control_type_name(control_type).to_string();
-        let is_offscreen = el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
-        let rect = el
-            .CachedBoundingRectangle()
-            .map(|r| NativeRect {
-                x: f64::from(r.left),
-                y: f64::from(r.top),
-                width: (f64::from(r.right) - f64::from(r.left)).max(0.0),
-                height: (f64::from(r.bottom) - f64::from(r.top)).max(0.0),
-            })
-            .unwrap_or(NativeRect {
-                x: 0.0,
-                y: 0.0,
-                width: 0.0,
-                height: 0.0,
-            });
-        let visible = !is_offscreen;
-        if depth > 0
-            && browxai_desktop_core::budget::should_prune(visible, rect, budget.include_hidden())
-        {
-            return None;
-        }
-        if !budget.try_visit(depth) {
-            return None;
-        }
+/// One walk over the cached elements of a process's windows.
+struct UiaWalk<'a> {
+    window_id: &'a str,
+    pid: u32,
+    budget: &'a mut WalkBudget,
+    visited: HashSet<Vec<i32>>,
+    /// The element behind each returned node, in pre-order. Set to find an element
+    /// to act on; no field value is read then.
+    elements: Option<Vec<IUIAutomationElement>>,
+}
 
-        let password_prop = el.CachedIsPassword().map(|b| b.as_bool());
-        let mut is_password = matches!(password_prop, Ok(true));
-        let may_read_value = matches!(password_prop, Ok(false));
-        let is_enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
-        let has_focus = el
-            .CachedHasKeyboardFocus()
-            .map(|b| b.as_bool())
-            .unwrap_or(false);
-        let pid = el
-            .CachedProcessId()
-            .ok()
-            .and_then(|p| u32::try_from(p).ok())
-            .unwrap_or(default_pid);
-        let class_name = el
-            .CachedClassName()
-            .map(|b| b.to_string())
-            .unwrap_or_default();
-        let automation_id = el
-            .CachedAutomationId()
-            .ok()
-            .map(|b| b.to_string())
-            .filter(|s| !s.is_empty());
-        let name = el
-            .CachedName()
-            .ok()
-            .map(|b| b.to_string())
-            .filter(|s| !s.is_empty());
-        let is_dialog = el
-            .GetCachedPropertyValue(UIA_IsDialogPropertyId)
-            .ok()
-            .and_then(|v| bool::try_from(&v).ok())
-            .unwrap_or(false);
+impl UiaWalk<'_> {
+    fn extract(&mut self, el: &IUIAutomationElement, depth: u32) -> Option<RawUiaNode> {
+        if depth > MAX_UIA_TREE_DEPTH {
+            return None;
+        }
+        if let Some(rid) = element_runtime_id(el) {
+            if !self.visited.insert(rid) {
+                return None;
+            }
+        }
+        // SAFETY: all cached property getters read from the COM cache built by `ElementFromHandleBuildCache`.
+        unsafe {
+            let control_type = el.CachedControlType().map(|c| c.0).unwrap_or(50025);
+            let role = control_type_name(control_type).to_string();
+            let is_offscreen = el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+            let rect = el
+                .CachedBoundingRectangle()
+                .map(|r| NativeRect {
+                    x: f64::from(r.left),
+                    y: f64::from(r.top),
+                    width: (f64::from(r.right) - f64::from(r.left)).max(0.0),
+                    height: (f64::from(r.bottom) - f64::from(r.top)).max(0.0),
+                })
+                .unwrap_or(NativeRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                });
+            let visible = !is_offscreen;
+            if depth > 0
+                && browxai_desktop_core::budget::should_prune(
+                    visible,
+                    rect,
+                    self.budget.include_hidden(),
+                )
+            {
+                return None;
+            }
+            if !admit_node(self.budget, depth) {
+                return None;
+            }
+            if let Some(elements) = &mut self.elements {
+                elements.push(el.clone());
+            }
 
-        // Security invariant: fail closed on CachedIsPassword() AND re-check live
-        // CurrentIsPassword() immediately before and after reading ValuePattern.
-        // Only Ok(false) before and after permits exposing a value.
-        let value = if may_read_value && (role == "Edit" || role == "Document") {
-            let live_before_ok = matches!(el.CurrentIsPassword().map(|b| b.as_bool()), Ok(false));
-            if !live_before_ok {
-                is_password = true;
-                None
-            } else {
-                let candidate = el
-                    .GetCurrentPattern(UIA_ValuePatternId)
-                    .ok()
-                    .and_then(|u| u.cast::<IUIAutomationValuePattern>().ok())
-                    .and_then(|vp| vp.CurrentValue().ok())
-                    .map(|b| b.to_string());
-                let live_after_ok =
+            let password_prop = el.CachedIsPassword().map(|b| b.as_bool());
+            let mut is_password = matches!(password_prop, Ok(true));
+            let may_read_value = matches!(password_prop, Ok(false));
+            let is_enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+            let has_focus = el
+                .CachedHasKeyboardFocus()
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            let pid = el
+                .CachedProcessId()
+                .ok()
+                .and_then(|p| u32::try_from(p).ok())
+                .unwrap_or(self.pid);
+            let class_name = el
+                .CachedClassName()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let automation_id = el
+                .CachedAutomationId()
+                .ok()
+                .map(|b| b.to_string())
+                .filter(|s| !s.is_empty());
+            let name = el
+                .CachedName()
+                .ok()
+                .map(|b| b.to_string())
+                .filter(|s| !s.is_empty());
+            let is_dialog = el
+                .GetCachedPropertyValue(UIA_IsDialogPropertyId)
+                .ok()
+                .and_then(|v| bool::try_from(&v).ok())
+                .unwrap_or(false);
+
+            // Security invariant: fail closed on CachedIsPassword() AND re-check live
+            // CurrentIsPassword() immediately before and after reading ValuePattern.
+            // Only Ok(false) before and after permits exposing a value.
+            let value = if self.elements.is_none()
+                && may_read_value
+                && (role == "Edit" || role == "Document")
+            {
+                let live_before_ok =
                     matches!(el.CurrentIsPassword().map(|b| b.as_bool()), Ok(false));
-                if !live_after_ok {
+                if !live_before_ok {
                     is_password = true;
                     None
                 } else {
-                    candidate
-                }
-            }
-        } else {
-            None
-        };
-
-        let mut children = Vec::new();
-        if depth < MAX_UIA_TREE_DEPTH {
-            if let Ok(arr) = el.GetCachedChildren() {
-                let len = arr.Length().unwrap_or(0);
-                for idx in 0..len {
-                    if !budget.can_descend(depth + 1) {
-                        break;
+                    let candidate = el
+                        .GetCurrentPattern(UIA_ValuePatternId)
+                        .ok()
+                        .and_then(|u| u.cast::<IUIAutomationValuePattern>().ok())
+                        .and_then(|vp| vp.CurrentValue().ok())
+                        .map(|b| b.to_string());
+                    let live_after_ok =
+                        matches!(el.CurrentIsPassword().map(|b| b.as_bool()), Ok(false));
+                    if !live_after_ok {
+                        is_password = true;
+                        None
+                    } else {
+                        candidate
                     }
-                    if let Ok(child) = arr.GetElement(idx) {
-                        if let Some(node) = extract_raw_uia(
-                            &child,
-                            window_id,
-                            default_pid,
-                            depth + 1,
-                            budget,
-                            visited,
-                        ) {
-                            children.push(node);
+                }
+            } else {
+                None
+            };
+
+            let mut children = Vec::new();
+            if depth < MAX_UIA_TREE_DEPTH {
+                if let Ok(arr) = el.GetCachedChildren() {
+                    let len = arr.Length().unwrap_or(0);
+                    for idx in 0..len {
+                        if !self.budget.can_descend(depth + 1) {
+                            break;
+                        }
+                        if let Ok(child) = arr.GetElement(idx) {
+                            if let Some(node) = self.extract(&child, depth + 1) {
+                                children.push(node);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        Some(RawUiaNode {
-            class_name,
-            role,
-            is_dialog,
-            automation_id,
-            name,
-            value,
-            is_password,
-            is_enabled,
-            is_offscreen,
-            has_keyboard_focus: has_focus,
-            rect,
-            window_id: window_id.to_string(),
-            pid,
-            children,
-        })
+            Some(RawUiaNode {
+                class_name,
+                role,
+                is_dialog,
+                automation_id,
+                name,
+                value,
+                is_password,
+                is_enabled,
+                is_offscreen,
+                has_keyboard_focus: has_focus,
+                rect,
+                window_id: self.window_id.to_string(),
+                pid,
+                children,
+            })
+        }
     }
+}
+
+/// Find the element `path` names in `hwnd`, through the same walk a snapshot takes.
+pub(crate) fn locate_uia_element(
+    uia: &IUIAutomation,
+    hwnd: HWND,
+    path: &DesktopElementPath,
+) -> HelperResult<IUIAutomationElement> {
+    let cache_req = create_cache_request(uia)?;
+    // SAFETY: reads the UIA subtree of the verified target window.
+    let root = unsafe { uia.ElementFromHandleBuildCache(hwnd, &cache_req) }.map_err(|e| {
+        HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!(
+                "ElementFromHandleBuildCache({}) failed: {e}",
+                path.window_id
+            ),
+        )
+    })?;
+    // Started after the fetch, and as wide as any snapshot can be.
+    let mut budget = WalkBudget::new(&DesktopTreeBudget {
+        max_nodes: HARD_MAX_NODES,
+        max_depth: HARD_MAX_DEPTH,
+        max_ms: LOCATE_MAX_MS,
+        include_hidden: false,
+        scope: TreeScope::Window,
+    });
+    let mut walk = UiaWalk {
+        window_id: &path.window_id,
+        pid: path.pid,
+        budget: &mut budget,
+        visited: HashSet::new(),
+        elements: Some(Vec::new()),
+    };
+    let raw = walk.extract(&root, 0);
+    let elements = walk.elements.take().unwrap_or_default();
+    let gone = || {
+        HelperError::stale_element(format!(
+            "window '{}' gave no elements to look the target up in.",
+            path.window_id
+        ))
+    };
+    let tree = materialize_tree_from_walk(&raw.ok_or_else(gone)?, &budget);
+    let order = locate_in_tree(&tree, path)?;
+    elements.into_iter().nth(order).ok_or_else(gone)
 }
 
 fn walk_uia_tree_with_budget(
@@ -740,7 +825,6 @@ fn walk_uia_tree_with_budget(
             )
         })?;
     let cache_req = create_cache_request(&uia)?;
-    let mut visited = HashSet::new();
 
     if budget.scope == TreeScope::App {
         let wins = enumerate_windows(pid)?;
@@ -752,16 +836,22 @@ fn walk_uia_tree_with_budget(
         }
         let _ = walk_budget.try_visit(0);
         let mut win_raws = Vec::new();
-        for w in wins {
-            if !walk_budget.can_descend(1) {
+        let mut walk = UiaWalk {
+            window_id,
+            pid,
+            budget: &mut *walk_budget,
+            visited: HashSet::new(),
+            elements: None,
+        };
+        for w in &wins {
+            if !walk.budget.can_descend(1) {
                 break;
             }
             if let Ok(hwnd_val) = parse_hwnd(&w.window_id) {
                 let hwnd = HWND(hwnd_val as *mut c_void);
                 if let Ok(el) = unsafe { uia.ElementFromHandleBuildCache(hwnd, &cache_req) } {
-                    if let Some(node) =
-                        extract_raw_uia(&el, &w.window_id, pid, 1, walk_budget, &mut visited)
-                    {
+                    walk.window_id = &w.window_id;
+                    if let Some(node) = walk.extract(&el, 1) {
                         win_raws.push(node);
                     }
                 }
@@ -815,13 +905,19 @@ fn walk_uia_tree_with_budget(
             format!("ElementFromHandleBuildCache({window_id}) failed: {e}"),
         )
     })?;
-    let raw =
-        extract_raw_uia(&el, window_id, pid, 0, walk_budget, &mut visited).ok_or_else(|| {
-            HelperError::refused(
-                DESKTOP_WINDOW_NOT_FOUND,
-                format!("could not walk UIA tree for window {window_id}."),
-            )
-        })?;
+    let mut walk = UiaWalk {
+        window_id,
+        pid,
+        budget: &mut *walk_budget,
+        visited: HashSet::new(),
+        elements: None,
+    };
+    let raw = walk.extract(&el, 0).ok_or_else(|| {
+        HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("could not walk UIA tree for window {window_id}."),
+        )
+    })?;
     Ok(materialize_tree_from_walk(&raw, walk_budget))
 }
 
@@ -868,4 +964,15 @@ pub fn find_uia(query: &DesktopQuery) -> HelperResult<Vec<DesktopMatch>> {
         }
     }
     Ok(matches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_monitor_dpi_awareness_is_set_and_can_be_asked_for_twice() {
+        enable_per_monitor_dpi().unwrap();
+        enable_per_monitor_dpi().unwrap();
+    }
 }

@@ -152,6 +152,20 @@ describe("AndroidPhoneDevice G5 foreground fence", () => {
     },
   );
 
+  it("stops typing several lines when another app comes to the front", async () => {
+    const rig = makePhone({
+      onText: (args) => {
+        if (args.includes("input")) rig.setForeground("com.bank.app/.Home");
+        return undefined;
+      },
+    });
+    await expectErrorCode(
+      rig.phone.typeText("first\nsecond"),
+      "android-device-foreground-not-allowed",
+    );
+    expect(rig.calls.filter((argv) => argv.includes("input"))).toHaveLength(1);
+  });
+
   it("allows inputs, dumpHierarchy, and screenshot when an allowlisted app is frontmost", async () => {
     const { phone } = makePhone({ foreground: "com.acme.app/.MainActivity" });
     await expect(phone.tap(10, 20)).resolves.toBeUndefined();

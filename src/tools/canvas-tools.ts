@@ -191,18 +191,18 @@ export function registerCanvasTools(host: ToolHost): void {
     {
       capability: "canvas",
       description:
-        "Extract pixels from a `<canvas>` element. Use `screenshot` for what the viewport shows and this for the canvas buffer itself. Requires the `canvas` capability (off by default) and `read`. `format`: `png` (`canvas.toDataURL`, an encoded image for a vision call), `2d-imagedata` (raw RGBA bytes through `getImageData`, for `canvas_diff` pixel math) or `webgl-framebuffer` (raw RGBA through `gl.readPixels`, flipped to top-left order like `2d-imagedata`). `ref` (a canvas from `snapshot` or `find`) or `selector` picks the canvas; with neither, the first `<canvas>` in the document. Canvases over 16384x16384 pixels are refused with a `too-large` error. A canvas tainted by cross-origin images without CORS is refused with `taint-or-encode` or `taint-or-read`. A WebGL context created without `preserveDrawingBuffer:true` may read back as zeros; this tool asks for it when it creates the context but cannot change an existing one. `canvas_diff` compares PNG inputs by byte equality only, so use `2d-imagedata` or `webgl-framebuffer` for per-pixel diffs. For app-specific data (scene-graph node bounds, layer ids, frame names), install a canvas adapter plugin and call it through `canvas_query`.",
+        "Extract pixels from a `<canvas>` element. Use `screenshot` for what the viewport shows and this for the canvas buffer itself. Requires the `canvas` capability (off by default) and `read`. `format`: `png` (`canvas.toDataURL`, an encoded image for a vision call), `2d-imagedata` (raw RGBA bytes through `getImageData`, for `canvas_diff` pixel math) or `webgl-framebuffer` (raw RGBA through `gl.readPixels`, flipped to top-left order like `2d-imagedata`). `ref` (a canvas from `snapshot` or `find`) or `selector` picks the canvas, and the call fails with `no-canvas` when neither finds one; with neither given, it takes the first `<canvas>` in the document. Canvases over 16384x16384 pixels are refused with a `too-large` error. A canvas tainted by cross-origin images without CORS is refused with `taint-or-encode` or `taint-or-read`. A WebGL context created without `preserveDrawingBuffer:true` may read back as zeros; this tool asks for it when it creates the context but cannot change an existing one. `canvas_diff` compares PNG inputs by byte equality only, so use `2d-imagedata` or `webgl-framebuffer` for per-pixel diffs. For app-specific data (scene-graph node bounds, layer ids, frame names), install a canvas adapter plugin and call it through `canvas_query`.",
       inputSchema: {
         ref: z
           .string()
           .optional()
           .describe(
-            "Stable [eN] ref of the canvas element. Omit to use the first `<canvas>` (with a `selector` fallback when supplied).",
+            "Stable [eN] ref of the canvas element. Omit both `ref` and `selector` to use the first `<canvas>`.",
           ),
         selector: z
           .string()
           .optional()
-          .describe("Fallback CSS selector path used when `ref` does not resolve."),
+          .describe("Selector for the canvas, used when `ref` is absent or finds nothing."),
         format: z
           .enum(["png", "webgl-framebuffer", "2d-imagedata"])
           .describe(
@@ -226,7 +226,7 @@ export function registerCanvasTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          canvasCapture(requirePlaywrightPage(e.session), {
+          canvasCapture(requirePlaywrightPage(e.session), e.refs, {
             ref: args.ref,
             selector: args.selector,
             format: args.format,

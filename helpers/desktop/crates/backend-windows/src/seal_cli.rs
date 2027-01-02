@@ -490,7 +490,7 @@ pub mod win32_cli {
     use crate::seal_store::win32_seal::{
         acquire_seal_store_mutation_lock, detect_key_acl_posture_for_family,
         detect_wrap_key_bits_for_family, enumerate_tpm_auth_generations, generate_seal_key_bytes,
-        probe_tpm_provider, read_permaban_mirror_verified_with_probe,
+        probe_for_store, probe_tpm_provider, read_permaban_mirror_verified_with_probe,
         read_seal_store_verified_with_mirror_with_probe, reset_seal_store_key_family,
         write_seal_store_next_generation_with_probe, MirrorReadOutcome, TpmProbeResult,
     };
@@ -605,11 +605,12 @@ pub mod win32_cli {
             SealSubcommand::Status => {
                 parse_empty_seal_request(stdin_bytes)?;
                 let key_acl_posture = detect_key_acl_posture_for_family(&ctx.pinned_cng_base_name);
-                let (tpm_available, mut tpm_probe_state) = match probe() {
-                    TpmProbeResult::Available(_) => (true, "available".to_string()),
-                    TpmProbeResult::Absent => (false, "absent".to_string()),
-                    TpmProbeResult::TransientError => (false, "transient-error".to_string()),
-                };
+                let (tpm_available, mut tpm_probe_state) =
+                    match probe_for_store(probe, &store_path, &ctx.owner_sid) {
+                        TpmProbeResult::Available(_) => (true, "available".to_string()),
+                        TpmProbeResult::Absent(_) => (false, "absent".to_string()),
+                        TpmProbeResult::TransientError => (false, "transient-error".to_string()),
+                    };
                 let (tpm_auth_keys_present, highest_auth_key_generation) = if tpm_available {
                     match enumerate_tpm_auth_generations(&ctx.pinned_cng_base_name) {
                         Ok(gens) => (!gens.is_empty(), gens.last().map(|(g, _)| *g)),

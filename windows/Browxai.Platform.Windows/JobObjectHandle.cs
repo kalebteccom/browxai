@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -15,7 +16,11 @@ namespace Browxai.Platform.Windows;
 /// </summary>
 public sealed class JobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
+    private const int JobObjectBasicProcessIdListClass = 3;
     private const int JobObjectExtendedLimitInformationClass = 9;
+    private const int ProcessIdListHeaderBytes = 2 * sizeof(uint);
+    private const int MaxListedProcesses = 16_384;
+    private const int ErrorMoreData = 234;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
     private const uint JobObjectLimitDieOnUnhandledException = 0x00000400;
 
@@ -105,6 +110,61 @@ public sealed class JobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
+    /// <summary>True when <paramref name="process"/> runs in this job or in a job nested under it.</summary>
+    [SupportedOSPlatform("windows")]
+    internal bool ContainsProcess(SafeProcessHandle process)
+    {
+        try
+        {
+            return IsProcessInJob(process, this, out var inJob) && inJob;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>PIDs of the processes in this job. Empty when the list cannot be read.</summary>
+    [SupportedOSPlatform("windows")]
+    internal IReadOnlyList<int> ListProcessIds()
+    {
+        for (var capacity = 64; capacity <= MaxListedProcesses; capacity *= 4)
+        {
+            var size = ProcessIdListHeaderBytes + (capacity * IntPtr.Size);
+            var buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (QueryInformationJobObject(this, JobObjectBasicProcessIdListClass, buffer, (uint)size, out _))
+                {
+                    var count = Math.Clamp(Marshal.ReadInt32(buffer, sizeof(uint)), 0, capacity);
+                    var pids = new List<int>(count);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var pid = (long)Marshal.ReadIntPtr(buffer, ProcessIdListHeaderBytes + (i * IntPtr.Size));
+                        if (pid is > 0 and <= int.MaxValue)
+                        {
+                            pids.Add((int)pid);
+                        }
+                    }
+                    return pids;
+                }
+                if (Marshal.GetLastWin32Error() != ErrorMoreData)
+                {
+                    return [];
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                return [];
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        return [];
+    }
+
     [SupportedOSPlatform("windows")]
     public void TerminateAll(uint exitCode = 1)
     {
@@ -166,7 +226,23 @@ public sealed class JobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(
+        JobObjectHandle hJob,
+        int JobObjectInfoClass,
+        IntPtr lpJobObjectInfo,
+        uint cbJobObjectInfoLength,
+        out uint lpReturnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(
+        SafeProcessHandle ProcessHandle,
+        JobObjectHandle JobHandle,
+        [MarshalAs(UnmanagedType.Bool)] out bool Result);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

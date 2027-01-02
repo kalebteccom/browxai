@@ -133,6 +133,53 @@ describe("connect-linux", () => {
     expect(existsSync(sockDir)).toBe(false);
   });
 
+  it.each([
+    ["an X11", { DISPLAY: ":99" }, 10_000],
+    ["an XWayland", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }, 100_000],
+    ["a Wayland", { WAYLAND_DISPLAY: "wayland-0" }, 100_000],
+  ])("gives input on %s session the time its helper can take", async (_label, display, limit) => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const dir = makeTempDir();
+    const bin = join(dir, "browxai-desktop-helper");
+    writeFileSync(bin, "binary");
+    if (process.platform !== "win32") chmodSync(bin, 0o755);
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: 0,
+      signalCode: null,
+    }) as unknown as ChildProcess;
+    const { helper, transport } = fakeHelper();
+    helper.never("text");
+    try {
+      const driver = await connectLinuxHelper({
+        ctx: {
+          env: { [HELPER_PATH_ENV]: bin, ...display },
+          home: dir,
+          platform: "linux",
+          uid: testUid(),
+        },
+        arch: "x64",
+        spawn: () => child,
+        connectSocket: () => Promise.resolve(transport),
+      });
+      await driver.hello();
+      vi.useFakeTimers();
+      let settled = false;
+      const call = driver.text({ pid: 100, windowId: "w1" }, "a").catch((e: Error) => {
+        settled = true;
+        return e;
+      });
+      await vi.advanceTimersByTimeAsync(limit - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(String(await call)).toContain("desktop-helper-timeout");
+      vi.useRealTimers();
+      await driver.close();
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
   it("trims allowlisted environment values and drops whitespace-only entries", () => {
     const filtered = buildLinuxHelperEnv({
       DISPLAY: "  :99  ",

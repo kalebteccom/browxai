@@ -52,7 +52,6 @@ export type {
   CanvasCaptureRgbaResult,
   CanvasCaptureResult,
   PageCaptureRaw,
-  CanvasCapturePage,
 } from "./canvas-capture.js";
 export { CANVAS_MAX_DIMENSION, PAGE_CAPTURE_FN, canvasCapture } from "./canvas-capture.js";
 

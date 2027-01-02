@@ -63,3 +63,5 @@ export function effectiveAriaRole(el: RoleShape): string {
   if (tag === "input") return INPUT_TYPE_ROLES[el.inputType || "text"] ?? "textbox";
   return TAG_ROLES[tag] ?? el.role;
 }
+
+export { locatorRole } from "../util/locator-role.js";

@@ -254,7 +254,15 @@ const coverage_start = exercise(async (ctx) => {
     const stopped = payloadRecord(await ctx.call("coverage_stop"), "coverage_stop");
     if (unsupportedEngine(stopped)) return skip(`coverage_stop unsupported on engine: ${String(stopped.engine)}`);
     requireOk(stopped, "coverage_stop");
-    if (started.running === true && Array.isArray(stopped.jsCoverage) && Array.isArray(stopped.cssCoverage)) {
+    const ranPageScript = asRecords(stopped.jsCoverage).some(
+      (entry) => stringAt(entry, "url")?.includes("/perf") === true && (numberAt(entry, "usedBytes") ?? 0) > 0,
+    );
+    if (
+      started.running === true &&
+      ranPageScript &&
+      Array.isArray(stopped.jsCoverage) &&
+      Array.isArray(stopped.cssCoverage)
+    ) {
       return pass("coverage_start armed coverage and coverage_stop returned JS/CSS arrays", {
         startedAt: started.startedAt,
         jsEntries: stopped.jsCoverage.length,
@@ -262,7 +270,7 @@ const coverage_start = exercise(async (ctx) => {
         verified,
       });
     }
-    return fail("coverage_start did not produce a structured coverage report", { started, stopped });
+    return fail("coverage_start did not record the page script it ran", { started, stopped });
   } finally {
     if (!stopCalled) {
       await ctx.call("coverage_stop").catch(() => undefined);

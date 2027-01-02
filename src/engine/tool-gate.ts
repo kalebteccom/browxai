@@ -142,8 +142,8 @@ const TOOL_REASON: Readonly<Record<string, string>> = {
     "Playwright `page.pdf()` is Headless-Chromium-only and throws on non-Chromium engines " +
     "(no CDP `Page.printToPDF`). Open a chromium session to print.",
   set_locale:
-    "Live locale override uses CDP `Emulation.setLocaleOverride`. Bake it at session " +
-    "creation (`open_session({ locale })`) or use a chromium session for mid-session override.",
+    "Live locale override uses CDP `Emulation.setLocaleOverride`, and `open_session` has no " +
+    "locale option. Use a chromium session.",
   set_timezone:
     "Live timezone override uses CDP `Emulation.setTimezoneOverride`. Bake it at session " +
     "creation (`open_session({ timezone })`) or use a chromium session for mid-session override.",

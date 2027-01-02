@@ -264,4 +264,97 @@ public sealed class OperatorHandshakeStateMachineTests
             Assert.Contains(eff, e => e.Kind == OperatorServerEffectKind.Close);
         }
     }
+
+    private static OperatorHandshakeStateMachine CreateReadyMachine()
+    {
+        const string serverNonce = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string clientNonce = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        var machine = new OperatorHandshakeStateMachine(TestToken);
+        machine.Connect(nowMs: 1_000, peerPid: 4242, expectedDaemonPid: 4242, serverNonceOverride: serverNonce);
+        machine.Received(
+            OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?> { ["type"] = "hello", ["nonce"] = clientNonce })!,
+            nowMs: 1_100);
+        machine.Received(
+            OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+            {
+                ["type"] = "auth",
+                ["proof"] = OperatorChannelProtocol.ComputeHandshakeProof(TestToken, OperatorProofRole.Browxai, clientNonce, serverNonce),
+            })!,
+            nowMs: 1_200);
+        Assert.True(machine.IsReady);
+        return machine;
+    }
+
+    private static byte[] RequestLine(string id, string kind, string promptJson = "\"sign in\"")
+    {
+        var body = kind == "approval"
+            ? "\"kind\":\"approval\",\"scope\":\"byob_action\",\"tool\":\"click\",\"summary\":\"click\",\"answers\":[\"approve\",\"deny\"]"
+            : $"\"kind\":\"human\",\"humanKind\":\"{kind}\",\"prompt\":{promptJson},\"choices\":[\"a\",\"b\"],\"answers\":[\"done\",\"abort\"]";
+        return Encoding.UTF8.GetBytes(
+            $"{{\"v\":1,\"type\":\"request\",\"id\":\"{id}\",\"session\":\"s\",\"createdAt\":0,\"expiresAt\":60000,{body}}}\n");
+    }
+
+    [Theory]
+    [InlineData("{\"a\":\"\\ud83d\"}")]
+    [InlineData("{\"a\":[\"x\",\"\\ude00y\"]}")]
+    [InlineData("{\"\\ud83d\":1}")]
+    public void StrictJsonRefusesStringsWithoutAWellFormedUtf16Form(string json) =>
+        Assert.Null(StrictJson.ParseStrict(json));
+
+    [Fact]
+    public void StrictJsonKeepsEscapedSurrogatePairs()
+    {
+        using var doc = StrictJson.ParseStrict("{\"a\":\"\\ud83d\\ude00\"}");
+        Assert.NotNull(doc);
+        Assert.Equal("\U0001F600", doc.RootElement.GetProperty("a").GetString());
+    }
+
+    [Fact]
+    public void RequestWithALoneSurrogateIsSkippedAndTheNextRequestStillShows()
+    {
+        using var machine = CreateReadyMachine();
+
+        Assert.Empty(machine.Received(RequestLine("req_1", "acknowledge", "\"hi \\ud83d\""), nowMs: 2_000));
+        Assert.True(machine.IsReady);
+
+        var effects = machine.Received(RequestLine("req_2", "acknowledge"), nowMs: 2_100);
+        var present = Assert.Single(effects);
+        Assert.Equal(OperatorServerEffectKind.Present, present.Kind);
+        Assert.Equal("req_2", present.Request?.Id);
+    }
+
+    [Fact]
+    public void ResolvedGoldenMatchesDismissCauseAndNotice()
+    {
+        using var golden = GoldenFixtures.Load("operator-channel", "resolved.json");
+        foreach (var testCase in golden.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var name = testCase.GetProperty("name").GetString();
+            var kindText = testCase.GetProperty("kind").GetString()!;
+            var outcome = testCase.GetProperty("outcome").GetString();
+            var expectedCause = testCase.GetProperty("cause").GetString() switch
+            {
+                "detected" => OperatorAbandonCause.Detected,
+                "cancelled" => OperatorAbandonCause.Cancelled,
+                "daemon-timeout" => OperatorAbandonCause.DaemonTimeout,
+                var other => throw new InvalidOperationException($"Unmapped cause '{other}' in '{name}'."),
+            };
+            Assert.True(OperatorChannelProtocol.TryParsePromptKind(kindText, out var kind), name);
+
+            using var machine = CreateReadyMachine();
+            machine.Received(RequestLine("req_1", kindText), nowMs: 2_000);
+            Assert.Equal("req_1", machine.ActiveRequestId);
+
+            var resolved = new Dictionary<string, object?> { ["type"] = "resolved", ["id"] = "req_1", ["by"] = "browxai" };
+            if (outcome is not null) resolved["outcome"] = outcome;
+            var effects = machine.Received(OperatorChannelProtocol.EncodeFrame(resolved)!, nowMs: 2_100);
+
+            var dismiss = Assert.Single(effects);
+            Assert.Equal(OperatorServerEffectKind.Dismiss, dismiss.Kind);
+            Assert.Equal((name, (OperatorAbandonCause?)expectedCause), (name, dismiss.AbandonCause));
+            Assert.Equal(
+                AppStrings.EnglishFallback.Text(testCase.GetProperty("noticeKey").GetString()!),
+                OperatorPromptModel.AbandonNotice(kind, expectedCause));
+        }
+    }
 }

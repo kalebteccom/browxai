@@ -138,6 +138,9 @@ export function registerSessionDialogPermissionTools(
         // Re-apply the CDP baseline on owned sessions only so attached
         // sessions keep unrelated browser tabs' existing permissions.
         if (pwContext) {
+          // The baseline clears the grants, so none of them is to be given back,
+          // also not to a tab that opens meanwhile.
+          e.deviceEmulation.permissions.clear();
           await applyPermissionCdpBaseline(pwContext, e.permission).catch(() => undefined);
         }
         const warnings: string[] = [];

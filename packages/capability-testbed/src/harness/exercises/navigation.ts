@@ -166,24 +166,36 @@ const set_viewport = exercise(async (ctx) => {
 
 const tab_visibility = exercise(async (ctx) => {
   await ctx.goto("/core");
+  await evalValue(
+    ctx,
+    "(() => { window.__visibility = []; document.addEventListener('visibilitychange', " +
+      "() => window.__visibility.push(document.visibilityState)); return true; })()",
+  );
   const data = payloadRecord(
     await ctx.call("tab_visibility", { state: "background", holdMs: 100 }),
     "tab_visibility",
   );
-  const observed = await evalValue(ctx, "({ state: document.visibilityState, hidden: document.hidden })");
+  const observed = await evalValue(
+    ctx,
+    "({ state: document.visibilityState, hidden: document.hidden, changes: window.__visibility })",
+  );
+  const changes = isRecord(observed) && Array.isArray(observed.changes) ? observed.changes : [];
+  const hiddenAt = changes.indexOf("hidden");
   if (
     data.ok === true &&
     data.state === "foreground" &&
     isRecord(observed) &&
+    hiddenAt >= 0 &&
+    changes.lastIndexOf("visible") > hiddenAt &&
     observed.state === "visible" &&
     observed.hidden === false
   ) {
-    return pass("tab_visibility exercised the background hold and restored foreground visibility", {
+    return pass("tab_visibility hid the page for the hold and then showed it again", {
       action: data,
       observed,
     });
   }
-  return fail("tab_visibility did not restore visible foreground state", { data, observed });
+  return fail("the page did not see itself hidden and then visible", { data, observed });
 });
 
 const scroll = exercise(async (ctx) => {

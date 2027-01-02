@@ -21,6 +21,7 @@ import type {
   DesktopKeyChord,
   DesktopMatch,
   DesktopPermissions,
+  DesktopPlatform,
   DesktopPointerEvent,
   DesktopQuery,
   DesktopTree,
@@ -42,6 +43,26 @@ import {
 /** Default per-call timeout. A tree walk gets its own budget plus this margin. */
 export const DEFAULT_CALL_TIMEOUT_MS = 10_000;
 
+/** What the Linux helper can wait on the desktop portal in one call: three setup
+ *  steps of 10 s, then 60 s for the person's consent. */
+const LINUX_PORTAL_WAIT_MS = 90_000;
+
+/** The helper's own wait inside a call, per platform. The call's timeout is this
+ *  plus the default one, so the helper answers first. */
+type HelperWaits = Readonly<Partial<Record<DesktopMethod, number>>>;
+const PORTAL_WAITS: HelperWaits = {
+  pointer: LINUX_PORTAL_WAIT_MS,
+  keys: LINUX_PORTAL_WAIT_MS,
+  text: LINUX_PORTAL_WAIT_MS,
+  scroll: LINUX_PORTAL_WAIT_MS,
+  captureWindow: LINUX_PORTAL_WAIT_MS,
+};
+const HELPER_WAITS: Readonly<Record<DesktopPlatform, HelperWaits>> = {
+  linux: {},
+  macos: { captureWindow: 15_000 },
+  windows: {},
+};
+
 interface Pending {
   method: DesktopMethod;
   resolve: (value: unknown) => void;
@@ -51,6 +72,9 @@ interface Pending {
 
 export interface DesktopClientOptions {
   timeoutMs?: number;
+  /** The helper reaches input and capture through the desktop portal, as on a
+   *  Wayland session, so those calls can wait for a person. */
+  usesPortal?: boolean;
 }
 
 export class DesktopHelperClient implements DesktopDriver {
@@ -60,12 +84,16 @@ export class DesktopHelperClient implements DesktopDriver {
   private closed: Error | undefined;
   private closingPromise: Promise<void> | undefined;
   private readonly timeoutMs: number;
+  private readonly usesPortal: boolean;
+  /** Set by `hello`. */
+  private platform: DesktopPlatform | undefined;
 
   constructor(
     private readonly transport: DesktopTransport,
     opts: DesktopClientOptions = {},
   ) {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+    this.usesPortal = opts.usesPortal ?? false;
     transport.onData((chunk) => this.receive(chunk));
     transport.onClose((reason) => this.fail(reason));
   }
@@ -133,10 +161,19 @@ export class DesktopHelperClient implements DesktopDriver {
     }
   }
 
+  private timeoutFor(method: DesktopMethod): number {
+    const waits = this.usesPortal
+      ? PORTAL_WAITS
+      : this.platform
+        ? HELPER_WAITS[this.platform]
+        : undefined;
+    return (waits?.[method] ?? 0) + this.timeoutMs;
+  }
+
   private call<M extends DesktopMethod>(
     method: M,
     params: DesktopMethods[M]["params"],
-    timeoutMs: number = this.timeoutMs,
+    timeoutMs: number = this.timeoutFor(method),
   ): Promise<DesktopMethods[M]["result"]> {
     if (this.closed) return Promise.reject(this.closed);
     const id = this.nextId++;
@@ -176,6 +213,7 @@ export class DesktopHelperClient implements DesktopDriver {
           `${DESKTOP_PROTOCOL_VERSION}. Update browxai and the helper together.`,
       );
     }
+    this.platform = hello.platform;
     return hello;
   }
 

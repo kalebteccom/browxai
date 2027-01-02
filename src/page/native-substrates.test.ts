@@ -5,6 +5,7 @@
 // substituted. So an assertion here is an assertion about shipped code.
 
 import { describe, it, expect } from "vitest";
+import { find } from "./find.js";
 import { RefRegistry } from "./refs.js";
 import { ACTION_MAX_AGE_MS, NativeScreen } from "./native-screen.js";
 import { NativeElementSubstrate } from "./element-substrate-android-app.js";
@@ -140,6 +141,87 @@ describe("the re-resolution contract (RFC 0008 §3)", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toContain(ref);
     expect(io.calls, "nothing may be tapped when the ref matched nothing").toEqual([]);
+  });
+});
+
+// ─── find over rows that share one id ────────────────────────────────────────
+
+describe("find on rows that share a resource-id", () => {
+  it("gives each row its own box and a hint the selector parser reads", async () => {
+    const row = (label: string, y: number) =>
+      nodeXml({
+        class: "android.widget.Button",
+        "resource-id": "com.acme.app:id/row",
+        "content-desc": label,
+        clickable: "true",
+        bounds: `[0,${y}][100,${y + 50}]`,
+      });
+    const list = nodeXml(
+      { class: "android.widget.FrameLayout" },
+      row("Milk item", 0) + row("Eggs item", 60),
+    );
+    const { screen } = screenOver(dumpOf(list));
+    const refs = new RefRegistry();
+    const elements = new NativeElementSubstrate(screen, refs);
+    const { candidates } = await find(elements, new NativeSnapshotSubstrate(screen), refs, {
+      query: "item",
+      testAttributes: [],
+    });
+    expect(candidates.map((c) => [c.name, c.bbox?.y, c.selectorHint])).toEqual([
+      ["Milk item", 0, '[resource-id="row"]'],
+      ["Eggs item", 60, '[resource-id="row"]'],
+    ]);
+  });
+});
+
+describe("two buttons of one name and no id", () => {
+  const button = (y: number, name = "Delete") =>
+    nodeXml({
+      class: "android.widget.Button",
+      "content-desc": name,
+      clickable: "true",
+      bounds: `[0,${y}][100,${y + 50}]`,
+    });
+  const screenWith = (...buttons: string[]) =>
+    dumpOf(nodeXml({ class: "android.widget.FrameLayout" }, buttons.join("")));
+  const both = screenWith(button(0), button(60), button(120, "Keep"));
+
+  const findDelete = async (dump: string) => {
+    const { screen } = screenOver(dump);
+    const refs = new RefRegistry();
+    const elements = new NativeElementSubstrate(screen, refs);
+    const { candidates } = await find(elements, new NativeSnapshotSubstrate(screen), refs, {
+      query: "delete",
+      testAttributes: [],
+    });
+    return { candidates, elements };
+  };
+
+  it("find gives each its box, and a tap on a ref refuses and names coords", async () => {
+    const { candidates, elements } = await findDelete(both);
+    expect(candidates.map((c) => [c.bbox?.y, c.actionable])).toEqual([
+      [0, true],
+      [60, true],
+    ]);
+    const io = recordingInput();
+    const second = candidates[1]!.ref;
+    const result = await new NativeActionSubstrate(io, elements).click({ target: { ref: second } });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/matched 2 elements/);
+    expect(result.error).toMatch(/`coords`.*testID/);
+    expect(io.calls).toEqual([]);
+  });
+
+  it("refuses the ref of the first once it is gone and the second took its place", async () => {
+    const { screen } = screenOver(both, screenWith(button(0), button(60, "Keep")));
+    const refs = new RefRegistry();
+    const { tree } = await new NativeSnapshotSubstrate(screen).compose(refs, []);
+    const first = [...walk(tree!)].find((w) => w.node.name === "Delete")!.node.ref;
+    const io = recordingInput();
+    const elements = new NativeElementSubstrate(screen, refs);
+    const result = await new NativeActionSubstrate(io, elements).click({ target: { ref: first } });
+    expect(result.ok).toBe(false);
+    expect(io.calls).toEqual([]);
   });
 });
 

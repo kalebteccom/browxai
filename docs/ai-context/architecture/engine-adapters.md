@@ -410,7 +410,7 @@ regression):**
   (WS frames are full-fidelity via `page.on('websocket')`).
 
 **`sw_intercept_fetch` stays gated** off Chromium: it rides CDP `Fetch.*` on the
-service-worker target, which has no Playwright-event equivalent. It remains in
+page's session, which has no Playwright-event equivalent. It remains in
 `DEEP_TOOLS` and structured-refuses on Firefox. The read-side network tools do
 not.
 

@@ -48,6 +48,9 @@ describe("globToRegex", () => {
   });
 });
 
+/** A page whose only frame is its main one. */
+const NO_CHILD_FRAMES = { mainFrame: () => null, frames: () => [] as unknown[] };
+
 // Minimal Page stub: records every `evaluate` call (arg + body) and a
 // `context.addInitScript` call. Each test instantiates a fresh one.
 function fakePage() {
@@ -72,6 +75,7 @@ function fakePage() {
   const page = {
     context: () => ctx,
     evaluate,
+    ...NO_CHILD_FRAMES,
   };
   return {
     page: page as unknown as Parameters<WsInteractiveRegistry["send"]>[0],
@@ -90,6 +94,14 @@ describe("WsInteractiveRegistry.install", () => {
     expect(initScripts).toHaveLength(1);
     expect(initScripts[0]).toContain("__browxWs");
     expect(initScripts[0]).toBe(WS_PAGE_SCRIPT);
+  });
+
+  it("wraps the frames that are already loaded", async () => {
+    const f = fakePage();
+    const child = { evaluate: vi.fn(async () => undefined) };
+    (f.page as unknown as { frames: () => unknown[] }).frames = () => [child];
+    await new WsInteractiveRegistry().install(f.page);
+    expect(child.evaluate).toHaveBeenCalledWith(WS_PAGE_SCRIPT);
   });
 
   it("adds the init script once per context, however often it is called", async () => {
@@ -457,6 +469,7 @@ describe("WsInteractiveRegistry navigation persistence and scoping", () => {
     const page = {
       context: () => ctx,
       evaluate: vi.fn(async () => undefined),
+      ...NO_CHILD_FRAMES,
       addInitScript: vi.fn(async ({ content }: { content: string }) => {
         const rec = { id: nextId++, content, disposed: false };
         activeScripts.push(rec);
@@ -505,7 +518,12 @@ describe("WsInteractiveRegistry navigation persistence and scoping", () => {
     const pageEval = vi.fn(async () => undefined);
     const sibling = { evaluate: siblingEval };
     const ctx = { addInitScript: ctxAddInit, pages: () => [page, sibling] };
-    const page = { context: () => ctx, addInitScript: pageAddInit, evaluate: pageEval };
+    const page = {
+      context: () => ctx,
+      addInitScript: pageAddInit,
+      evaluate: pageEval,
+      ...NO_CHILD_FRAMES,
+    };
 
     await reg.addInterceptor(
       page as never,
@@ -517,6 +535,26 @@ describe("WsInteractiveRegistry navigation persistence and scoping", () => {
     expect(siblingEval).not.toHaveBeenCalled();
     expect(pageAddInit).toHaveBeenCalled();
     expect(pageEval).toHaveBeenCalled();
+  });
+
+  it("adds and removes an interceptor in the frames a page already has", async () => {
+    const reg = new WsInteractiveRegistry();
+    const f = fakePage();
+    const main = { evaluate: vi.fn() };
+    const gone = { evaluate: vi.fn(async () => Promise.reject(new Error("detached"))) };
+    const child = { evaluate: vi.fn(async (_fn: unknown, _arg: unknown) => undefined) };
+    Object.assign(f.page, { mainFrame: () => main, frames: () => [main, gone, child] });
+
+    await reg.addInterceptor(f.page, { pattern: "a", response: "drop" });
+    await reg.removeInterceptor(f.page, {});
+    // `install` also puts the wrapper itself in the frame; that call has no argument.
+    const calls = child.evaluate.mock.calls.filter(([fn]) => fn !== WS_PAGE_SCRIPT);
+    expect(calls.map(([, arg]) => arg)).toEqual([
+      { pattern: "a", mode: "drop", replacement: null },
+      { pattern: null },
+    ]);
+    // The page's own evaluate already runs in its main frame.
+    expect(main.evaluate).not.toHaveBeenCalled();
   });
 
   it("removeInterceptor is a no-op without installing when no interceptors were added", async () => {

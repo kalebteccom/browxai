@@ -18,7 +18,7 @@ import {
 } from "../engine/index.js";
 import type { A11yNode } from "./a11y-types.js";
 import { walk } from "./a11y-types.js";
-import { nativeElementKey, type NativeRefRecipe } from "./native-hierarchy.js";
+import { mintRefs, repeatedTestIds, type NativeRefRecipe } from "./native-hierarchy.js";
 import type { RefRegistry } from "./refs.js";
 
 /** Attribute name recorded on `A11yNode.testIdAttr` so `find` emits `[identifier="..."]`. */
@@ -28,6 +28,8 @@ export interface DesktopComposeOptions {
   frameId?: string;
   /** Drop unnamed, unidentified generic containers with no interesting children. */
   prune?: boolean;
+  /** The helper cut the tree at its budget, so a node missing from it may exist. */
+  truncated?: boolean;
 }
 
 export interface DesktopComposedTree {
@@ -153,9 +155,13 @@ export function composeDesktopTree(
   refs: RefRegistry,
   opts: DesktopComposeOptions = {},
 ): DesktopComposedTree {
-  const recipes = new Map<string, NativeRefRecipe>();
-  const rawNodes = new Map<string, DesktopNode>();
-  const indexPaths = new Map<string, number[]>();
+  const composed: Array<{
+    out: A11yNode;
+    recipe: NativeRefRecipe;
+    raw: DesktopNode;
+    indexPath: number[];
+  }> = [];
+  const sharedIds = repeatedTestIds([top], identifierOf);
 
   const build = (
     node: DesktopNode,
@@ -171,7 +177,9 @@ export function composeDesktopTree(
     const testId = identifierOf(node);
     const testIdAttr = testId ? DESKTOP_IDENTIFIER_ATTR : undefined;
     const frameId = opts.frameId ?? node.windowId;
+    const shared = testId && sharedIds.has(testId) ? { sharedId: true as const } : {};
     const recipe: NativeRefRecipe = {
+      ...shared,
       role: mapped.role,
       name,
       testId,
@@ -180,35 +188,29 @@ export function composeDesktopTree(
       frameId,
       bounds: node.rect,
     };
-    const ref = refs.forKey(nativeElementKey(recipe), {
-      role: mapped.role,
-      name,
-      testId,
-      testIdAttr,
-      source: "a11y",
-      nativePath: path,
-      frameId,
-    });
-    recipes.set(ref, recipe);
-    rawNodes.set(ref, node);
-    indexPaths.set(ref, indexPath);
     const children: A11yNode[] = [];
+    const out: A11yNode = { ref: "", role: mapped.role, children };
+    composed.push({ out, recipe, raw: node, indexPath });
     for (let idx = 0; idx < node.children.length; idx += 1) {
       const child = node.children[idx]!;
       if (!opts.prune || subtreeInteresting(platform, child, node.role)) {
         children.push(build(child, node.children, path, [...indexPath, idx], node.role));
       }
     }
-    return decorateDesktopNode(
-      { ref, role: mapped.role, children },
-      platform,
-      node,
-      recipe,
-      mapped.secure,
-    );
+    return decorateDesktopNode(out, platform, node, recipe, mapped.secure);
   };
 
-  return { root: build(top, [top], "", []), recipes, rawNodes, indexPaths };
+  const root = build(top, [top], "", []);
+  const recipes = mintRefs(composed, refs, {
+    frameId: opts.frameId ?? top.windowId,
+    complete: !opts.truncated,
+  });
+  return {
+    root,
+    recipes,
+    rawNodes: new Map(composed.map((c) => [c.out.ref, c.raw])),
+    indexPaths: new Map(composed.map((c) => [c.out.ref, c.indexPath])),
+  };
 }
 
 /** Count nodes that carry a label, identifier, or secure marker. */

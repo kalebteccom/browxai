@@ -742,12 +742,16 @@ public sealed class OperatorHandshakeStateMachine : IDisposable
         var outcome = frame.TryGetProperty("outcome", out var outEl) && outEl.ValueKind == JsonValueKind.String
             ? outEl.GetString()
             : null;
-        var cause = string.Equals(outcome, "timeout", StringComparison.Ordinal)
-            ? OperatorAbandonCause.DaemonTimeout
-            : OperatorAbandonCause.Cancelled;
 
         if (_active is { } a && string.Equals(a.Request.Id, id, StringComparison.Ordinal))
         {
+            // Only an acknowledge can end by detection. On any other kind the outcome reads as a cancel.
+            var cause = outcome switch
+            {
+                "timeout" => OperatorAbandonCause.DaemonTimeout,
+                "detected" when a.Request.Kind == OperatorPromptKind.Acknowledge => OperatorAbandonCause.Detected,
+                _ => OperatorAbandonCause.Cancelled,
+            };
             _active = null;
             var effects = new List<OperatorServerEffect> { OperatorServerEffect.Dismiss(id, cause) };
             effects.AddRange(PromoteNext());

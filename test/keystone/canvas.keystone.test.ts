@@ -248,3 +248,36 @@ describe("canvas keystone — canvas_query no-adapter error shape", () => {
     KEYSTONE_TIMEOUT,
   );
 });
+
+describe("canvas keystone, canvas_capture target", () => {
+  it(
+    "captures the canvas a ref or selector names, and fails when neither finds one",
+    async () => {
+      const session = "ks-canvas-target";
+      await callJson("open_session", { session, mode: "incognito" });
+      const html =
+        '<canvas width="2" height="2"></canvas>' +
+        '<canvas id="two" role="img" aria-label="Second chart" width="4" height="4"></canvas>';
+      await callJson("navigate", { session, url: `data:text/html,${encodeURIComponent(html)}` });
+      const found = await callJson<{ candidates: Array<{ ref: string; name?: string }> }>("find", {
+        session,
+        query: "Second chart",
+      });
+      const ref = found.candidates[0]?.ref;
+      expect(ref).toBeTruthy();
+
+      const capture = (args: Record<string, unknown>) =>
+        callJson<{ ok: boolean; width?: number; code?: string }>("canvas_capture", {
+          session,
+          format: "2d-imagedata",
+          ...args,
+        });
+      expect(await capture({})).toMatchObject({ ok: true, width: 2 });
+      expect(await capture({ ref })).toMatchObject({ ok: true, width: 4 });
+      expect(await capture({ selector: "#two" })).toMatchObject({ ok: true, width: 4 });
+      expect(await capture({ selector: "#three" })).toMatchObject({ ok: false, code: "no-canvas" });
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});

@@ -298,7 +298,7 @@ export function registerDeepPerfTools(host: ToolHost): void {
       batchable: true,
       deep: true,
       description:
-        'Run the performance analysers on this session and return a report with remediations: the one-call alternative to `perf_start`, `perf_stop` and `perf_insights`. It records a CDP trace, JS and CSS coverage and network response metadata for `durationMs` (default 5000, max 30000), then runs 8 analysers. `categories` (default all): `render-blocking`, `unused-code` (scripts or stylesheets under 30% used), `oversize-images` (over 500 KB), `layout-thrashing` (over 5 forced layouts), `long-tasks` (over 50 ms), `leak-suspects` (over 10% retainer growth; needs `memory_diff` data), `cache-opportunities` (static assets with missing or short Cache-Control), `font-loading` (fonts loaded over 200 ms after document start). Returns `{summary:{score, topIssues[]}, byCategory:{[cat]:{issues[], remediations[]}}, evidence:{tracePath, coveragePath?}, warnings[], tokensEstimate}`. `format:"summary"` (default) keeps 3 issues and 3 remediations per category within a 2000-token budget (dropped entries are noted in `warnings[]`); `"full"` is unbounded. Evidence files are written under `<workspace>/perf/<sessionId>-audit-<ts>.json` (plus coverage JSON) and open in DevTools. Requires the `file-io` capability (off by default).',
+        'Run the performance analysers on this session and return a report with remediations: the one-call alternative to `perf_start`, `perf_stop` and `perf_insights`. It records a CDP trace, JS and CSS coverage and network response metadata for `durationMs` (default 5000, max 30000), then runs 8 analysers. `categories` (default all): `render-blocking`, `unused-code` (scripts or stylesheets under 30% used), `oversize-images` (over 500 KB), `layout-thrashing` (over 5 forced layouts), `long-tasks` (over 50 ms), `leak-suspects` (over 10% retainer growth; needs `memory_diff` data), `cache-opportunities` (static assets with missing or short Cache-Control), `font-loading` (fonts loaded over 200 ms after document start; needs a navigation inside the window). While a `coverage_start` run is on, `unused-code` is skipped with a warning. Returns `{summary:{score, topIssues[]}, byCategory:{[cat]:{issues[], remediations[]}}, evidence:{tracePath, coveragePath?}, warnings[], tokensEstimate}`. `format:"summary"` (default) keeps 3 issues and 3 remediations per category within a 2000-token budget (dropped entries are noted in `warnings[]`); `"full"` is unbounded. Evidence files are written under `<workspace>/perf/<sessionId>-audit-<ts>.json` (plus coverage JSON) and open in DevTools. Requires the `file-io` capability (off by default).',
       inputSchema: {
         categories: z
           .array(z.enum(ALL_AUDIT_CATEGORIES as [string, ...string[]]))
@@ -343,6 +343,7 @@ export function registerDeepPerfTools(host: ToolHost): void {
           durationMs,
           format,
           secrets: e.secrets,
+          coverageInUse: e.coverage.isRunning(),
         });
         const body: Record<string, unknown> = {
           ok: true,
