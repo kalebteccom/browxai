@@ -44,7 +44,9 @@ describe("macOS self-check wiring", () => {
 
   it("calls every check function", () => {
     const sources = checkFiles.map((name) => read(`${DIR}/${name}`)).join("\n");
-    const declared = [...sources.matchAll(/^ {4}(?:\w+ )*static func (check\w+)\(\)/gm)].map((m) => m[1]!);
+    const declared = [...sources.matchAll(/^ {4}(?:\w+ )*static func (check\w+)\(\)/gm)].map(
+      (m) => m[1]!,
+    );
     const called = new Set([...sources.matchAll(/^\s+(check\w+)\(\)\s*$/gm)].map((m) => m[1]!));
     expect(declared.length).toBeGreaterThan(100);
     expect(declared.filter((name) => !called.has(name))).toEqual([]);
