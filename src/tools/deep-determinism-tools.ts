@@ -136,7 +136,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       capability: "action",
       batchable: true,
       description:
-        "Replace the page's `Math.random` with a deterministic Mulberry32 generator seeded from `seed`, to reproduce flakes caused by unseeded randomness (ids, dice, A/B picks, retry jitter). It is installed with `addInitScript`, so every new document in the session gets it, and the current page is re-seeded at once. Per session; persists across navigation. Only `Math.random` changes: `crypto.randomUUID` and `crypto.getRandomValues` are untouched, and workers are not covered. On `attached` sessions it covers the session's own tab and the popups opened from it, while the tab lives (a `warning` says so).",
+        "Replace the page's `Math.random` with a deterministic Mulberry32 generator seeded from `seed`, to reproduce flakes caused by unseeded randomness (ids, dice, A/B picks, retry jitter). It is installed with `addInitScript`, so every new document in the session gets it, and the current page is re-seeded at once. Per session; persists across navigation. Only `Math.random` changes: `crypto.randomUUID` and `crypto.getRandomValues` are untouched, and workers are not covered. On `attached` sessions it covers the session's own tab and the popups opened from it, before or after the call, while the tab lives (a `warning` says so).",
       inputSchema: {
         seed: z
           .number()
@@ -157,6 +157,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
         const page = requirePlaywrightPage(e.session);
         const scope = e.mode === "attached" ? page : requirePlaywright(e.session).context;
         const { state } = await e.seededRandom.apply(scope, page, { seed });
+        await e.popups?.each((popup) => e.seededRandom.applyToPopup(popup, true));
         const body: Record<string, unknown> = { ok: true, applied: state };
         if (e.mode === "attached") {
           body.warning =

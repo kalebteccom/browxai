@@ -212,4 +212,14 @@ describe("SeededRandomRegistry: an attached session", () => {
       expect(page.evaluate).toHaveBeenCalledTimes(1);
     }
   });
+
+  it("starts the stream over in a popup that was open already", async () => {
+    const own = { ...fakePage().page, ...fakeContext().ctx };
+    const popup = { ...fakePage().page, ...fakeContext().ctx };
+    const reg = new SeededRandomRegistry();
+    await reg.apply(own as never, own as never, { seed: 5 });
+    await reg.applyToPopup(popup as never, true);
+    expect(popup.addInitScript).toHaveBeenCalledWith({ content: _internal.buildInitScript(5) });
+    expect(popup.evaluate).toHaveBeenCalledWith(_internal.buildInitScript(5, true));
+  });
 });

@@ -32,15 +32,21 @@
 //      is the mechanism by which the owner's trial saw a tap reported against the
 //      wrong element.
 //
-// THE REF RULE (RFC 0008 §3). `elementKey` hashes role, name, path, testId and
-// frameId. When an accessibility identifier is present the PATH IS PASSED EMPTY,
-// so identity rests on type, label and identifier and the ref survives a layout
-// change that moves the node. Without an identifier the full path key applies and
-// the ref is snapshot-local, which is the honest status of an unlabelled element.
+// THE REF RULE (RFC 0008 §3) is the one the other native engines follow. Keys come
+// from `mintRefs`: with an accessibility identifier the path stays out of the key,
+// so the ref survives a layout change that moves the node. Without one the key
+// holds the path, and an action follows the label instead, see `resolveRecipe` in
+// `native-query.ts`.
 
 import type { NativeNode, NativePoint } from "../engine/native-types.js";
 import type { A11yNode } from "./a11y-types.js";
-import { elementKey, pathInGeneration, type NamedNode, type RefRegistry } from "./refs.js";
+import {
+  mintRefs,
+  repeatedTestIds,
+  type NativeTree,
+  type NativeRefRecipe,
+} from "./native-hierarchy.js";
+import type { RefRegistry } from "./refs.js";
 
 /** Placeholder emitted for any iOS secure text field value so password contents
  *  never enter snapshots, diffs, probes, or selector matches. */
@@ -129,73 +135,19 @@ function childSegments(children: readonly NativeNode[]): string[] {
   });
 }
 
-/** The stable key for one native node.
- *
- *  `path` is EMPTY when the node carries an accessibility identifier. That single
- *  line is the whole selector model: identity then rests on type, label and
- *  identifier, so a node that moves keeps its ref, and a node with no identifier
- *  is keyed on where it sits and mints a new ref when it moves. Exported because
- *  the element substrate re-derives the same key over a FRESH dump to re-resolve
- *  a ref, with no stored recipe or cached handle. `generation` is that of a label
- *  several nodes share, so a ref also ends when one of them comes or goes. */
-export function nativeElementKey(
-  node: Pick<NativeNode, "type" | "label" | "identifier">,
-  path: string,
-  frameId?: string,
-  generation?: number,
-): string {
-  const identifier = node.identifier;
-  return elementKey({
-    role: roleForType(node.type),
-    ...(node.label !== undefined ? { name: node.label } : {}),
-    path: identifier ? "" : pathInGeneration(path, generation),
-    ...(identifier !== undefined ? { testId: identifier } : {}),
-    ...(frameId !== undefined ? { frameId } : {}),
-  });
-}
-
-/** One native node and the path it was found at. `walkNative` yields these; the
- *  element substrate matches on `key` and the snapshot substrate builds from
- *  `node`. */
+/** One native node and the path it was found at. */
 export interface NativeWalkEntry {
   node: NativeNode;
   path: string;
-  key: string;
 }
 
-function* everyNode(root: NativeNode): Generator<NativeNode, void, undefined> {
-  const stack = [root];
+/** Depth-first walk yielding every node with its structural path. */
+export function* walkNative(root: NativeNode): Generator<NativeWalkEntry, void, undefined> {
+  const stack: NativeWalkEntry[] = [{ node: root, path: root.type }];
   // cap: one pass per node of the parsed tree.
   while (stack.length) {
-    const node = stack.pop()!;
-    yield node;
-    stack.push(...node.children);
-  }
-}
-
-/** Depth-first walk yielding every node with its structural path and stable key.
- *  One traversal serves both the snapshot build and ref re-resolution, so the two
- *  cannot drift on how a path is spelled. Pass `refs` whenever `key` is read: a key
- *  depends on the shared labels the registry has seen. */
-export function* walkNative(
-  root: NativeNode,
-  frameId?: string,
-  refs?: RefRegistry,
-): Generator<NativeWalkEntry, void, undefined> {
-  const named = (node: NativeNode): NamedNode => ({
-    role: roleForType(node.type),
-    name: node.label,
-    frameId,
-  });
-  const generationOf = refs?.nameGenerations([...everyNode(root)].map(named), {
-    frameId,
-    complete: true,
-  });
-  const stack: Array<{ node: NativeNode; path: string }> = [{ node: root, path: root.type }];
-  while (stack.length) {
     const next = stack.pop()!;
-    const generation = generationOf?.(named(next.node));
-    yield { ...next, key: nativeElementKey(next.node, next.path, frameId, generation) };
+    yield next;
     const children = next.node.children;
     if (children.length === 0) continue;
     const segs = childSegments(children);
@@ -216,50 +168,61 @@ export function isSoleIosIdentifier(root: NativeNode, identifier: string): boole
   return matches <= 1;
 }
 
-/** Build the `A11yNode` tree for one hierarchy dump, minting a ref per node
- *  against the session's registry. `screenName` names the root, which is what the
- *  snapshot header renders in place of a page URL. */
-export function toA11yTree(
-  root: NativeNode,
-  refs: RefRegistry,
-  screenName: string,
-  frameId?: string,
-): A11yNode {
-  const byPath = new Map<string, A11yNode>();
-  let out: A11yNode | undefined;
-  for (const entry of walkNative(root, frameId, refs)) {
-    const node = a11yNodeFor(entry, refs, frameId);
-    byPath.set(entry.path, node);
-    const cut = entry.path.lastIndexOf("/");
-    if (cut === -1) {
-      node.name = screenName;
-      out = node;
-    } else {
-      byPath.get(entry.path.slice(0, cut))?.children.push(node);
-    }
-  }
-  return out ?? { ref: "e0", role: "WebArea", name: screenName, children: [] };
+/** One composed hierarchy dump: the tree and recipes the native matcher reads, and
+ *  the native node behind each composed one. */
+export interface IosTree extends NativeTree {
+  nodes: Map<A11yNode, NativeNode>;
 }
 
-function a11yNodeFor(entry: NativeWalkEntry, refs: RefRegistry, frameId?: string): A11yNode {
-  const { node, key } = entry;
+/** Compose one hierarchy dump, minting a ref per node against the session's
+ *  registry. The snapshot and ref re-resolution both use it, so the two cannot
+ *  drift on how a ref is keyed. */
+export function composeIosTree(root: NativeNode, refs: RefRegistry): IosTree {
+  const sharedIds = repeatedTestIds([root], (node) => node.identifier);
+  const composed: Array<{ out: A11yNode; recipe: NativeRefRecipe }> = [];
+  const nodes = new Map<A11yNode, NativeNode>();
+  const byPath = new Map<string, A11yNode>();
+  for (const { node, path } of walkNative(root)) {
+    const out = a11yNodeFor(node);
+    composed.push({
+      out,
+      recipe: {
+        role: out.role,
+        name: node.label,
+        testId: node.identifier,
+        ...(node.identifier !== undefined ? { testIdAttr: IOS_IDENTIFIER_ATTR } : {}),
+        path,
+        bounds: node.rect,
+        ...(node.identifier && sharedIds.has(node.identifier) ? { sharedId: true as const } : {}),
+      },
+    });
+    nodes.set(out, node);
+    byPath.set(path, out);
+    const cut = path.lastIndexOf("/");
+    if (cut !== -1) byPath.get(path.slice(0, cut))?.children.push(out);
+  }
+  const recipes = mintRefs(composed, refs, { frameId: undefined, complete: true });
+  return { root: composed[0]!.out, recipes, nodes };
+}
+
+/** Build the `A11yNode` tree for one hierarchy dump. `screenName` names the root,
+ *  which is what the snapshot header renders in place of a page URL. */
+export function toA11yTree(root: NativeNode, refs: RefRegistry, screenName: string): A11yNode {
+  const tree = composeIosTree(root, refs).root;
+  tree.name = screenName;
+  return tree;
+}
+
+/** The composed node, with its ref still to be minted. */
+function a11yNodeFor(node: NativeNode): A11yNode {
   const role = roleForType(node.type);
   // SecureTextField values are scrubbed unconditionally so password contents
   // never enter snapshots, find results, or ActionResult.structure diffs.
   // For non-secure nodes, a placeholder rides on `value` only when the element
   // has none of its own.
   const value = isSecureIosNode(node) ? IOS_SECURE_VALUE : (node.value ?? node.placeholder);
-  const ref = refs.forKey(key, {
-    role,
-    ...(node.label !== undefined ? { name: node.label } : {}),
-    ...(node.identifier !== undefined
-      ? { testId: node.identifier, testIdAttr: IOS_IDENTIFIER_ATTR }
-      : {}),
-    source: "a11y",
-    ...(frameId !== undefined ? { frameId } : {}),
-  });
   return {
-    ref,
+    ref: "",
     role,
     ...(node.label !== undefined ? { name: node.label } : {}),
     ...(value !== undefined ? { value } : {}),

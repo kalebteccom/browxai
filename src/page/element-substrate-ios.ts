@@ -9,13 +9,10 @@
 // owner's trial saw a tap reported against the element that had moved into the
 // old rectangle.
 //
-// A REF RE-RESOLVES BY KEY, NOT BY PATH. The registry holds the `elementKey` a ref
-// was minted from; re-resolution recomputes that key for every node in the fresh
-// dump and matches on it. That is what makes the identifier rule work end to end:
-// an identified node's key omits its path, so the same node at a new position
-// still hashes to the same key and the ref resolves; an unidentified node's key
-// includes its path, so a node that moved hashes differently and the ref is
-// reported STALE rather than silently resolving to its neighbour.
+// A REF RE-RESOLVES BY WHAT IT WAS MINTED WITH, as on the other native engines
+// (`matchIosRef`): by its identifier when it has one, else by role and label. An
+// element with a label of its own is found where it moved to. A label several
+// elements share does not say which one was meant, so the ref is refused.
 //
 // AMBIGUITY REFUSES. The Playwright adapter resolves every tier through `.first()`
 // and `element-substrate-types.ts` says so — a shipped behaviour a refactor may
@@ -41,8 +38,9 @@ import type {
   ElementSubstrate,
   ElementToken,
 } from "./element-substrate-types.js";
-import { IOS_SECURE_VALUE, isSecureIosNode, walkNative } from "./ios-hierarchy.js";
-import { parseNativeSelector, UnparseableSelectorError } from "./ios-selector.js";
+import { composeIosTree, IOS_SECURE_VALUE, isSecureIosNode, walkNative } from "./ios-hierarchy.js";
+import { matchIosRef, parseNativeSelector, UnparseableSelectorError } from "./ios-selector.js";
+import { SHARED_REF_HINT } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
 
 const RESNAP = "Call snapshot() or find() again to re-read the screen and mint fresh refs.";
@@ -133,8 +131,10 @@ export class IosElementSubstrate implements ElementSubstrate {
    *  substrate calls it through `matchOne` before every dispatch. */
   private collect(tree: NativeNode, query: ElementQuery): NativeNode[] | ElementRefusal {
     if (query.kind === "ref") {
-      const key = this.refs.keyOf(query.ref);
-      if (!key) {
+      const known = this.refs.has(query.ref);
+      const found =
+        known && matchIosRef(composeIosTree(tree, this.refs), this.refs, query.ref, query.shown);
+      if (!found) {
         return {
           kind: "refusal",
           reason: "no-such-element",
@@ -143,9 +143,7 @@ export class IosElementSubstrate implements ElementSubstrate {
           ref: query.ref,
         };
       }
-      return [...walkNative(tree, undefined, this.refs)]
-        .filter((e) => e.key === key)
-        .map((e) => e.node);
+      return found;
     }
     const text = query.kind === "selector" ? query.selector : query.expression;
     try {
@@ -173,9 +171,9 @@ export class IosElementSubstrate implements ElementSubstrate {
         error: `${named} matches no element in the current XCUITest hierarchy`,
         hint:
           query.kind === "ref"
-            ? `${RESNAP} A ref whose element carries no accessibility identifier is snapshot-local ` +
-              "by construction: it is keyed on its position in the hierarchy, so a layout change " +
-              "retires it. Add a `testID` in the app for a ref that survives one."
+            ? `${RESNAP} A ref whose element carries no accessibility identifier is found by its ` +
+              "role and label, so it ends when the label changes, or when another element with " +
+              "the same label comes or goes. Add a `testID` in the app for a ref that survives that."
             : RESNAP,
         ...(query.kind === "ref" ? { ref: query.ref } : {}),
       };
@@ -185,9 +183,12 @@ export class IosElementSubstrate implements ElementSubstrate {
       reason: "unaddressable-target",
       error: `${named} matches ${n} elements — the ios-app engine refuses an ambiguous target rather than acting on the first match`,
       hint:
-        "Narrow the query: an accessibility identifier is unique per screen in a well-labelled " +
-        "app. Acting on the first of several matches is how a tap gets reported against the " +
-        "wrong element, which is the failure RFC 0008 §3 exists to prevent.",
+        query.kind === "ref"
+          ? SHARED_REF_HINT
+          : "Narrow the query: an accessibility identifier is unique per screen in a " +
+            "well-labelled app. Acting on the first of several matches is how a tap gets " +
+            "reported against the wrong element, which is the failure RFC 0008 §3 exists to " +
+            "prevent.",
       ...(query.kind === "ref" ? { ref: query.ref } : {}),
     };
   }

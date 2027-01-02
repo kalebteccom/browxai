@@ -85,6 +85,8 @@ export interface RefLocatorInputs {
    *  nodes. The value changes each time the number of them does, see
    *  `RefRegistry.nameGenerations`. */
   sharedName?: number;
+  /** Native only, on a text field without a test id: how many text fields the tree had. */
+  textFields?: number;
 }
 
 /** What makes two nodes namesakes. */

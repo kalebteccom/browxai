@@ -20,8 +20,8 @@
 //   - `crypto.randomUUID` / `crypto.getRandomValues` are untouched.
 //   - Workers do not run document init scripts.
 //   - On attached sessions the init script goes on the session's own page and
-//     the popups opened from it, and stays there while the page lives (surfaced
-//     as a `warning` on the tool result).
+//     the popups opened from it, before or after the call, and stays there while
+//     the page lives (surfaced as a `warning` on the tool result).
 
 import type { Page } from "playwright-core";
 import { contextBindingBudget, type BindingHost } from "../session/context-binding-budget.js";
@@ -141,12 +141,14 @@ export class SeededRandomRegistry {
   }
 
   /** Seed a popup of an attached session, which the script on the session's own
-   *  page does not reach. Nothing happens when no seed was set. */
-  async applyToPopup(page: Page): Promise<void> {
+   *  page does not reach. Nothing happens when no seed was set. `restart` is for a
+   *  popup that was open when the seed was set: its stream starts over, as on the
+   *  session's page. */
+  async applyToPopup(page: Page, restart = false): Promise<void> {
     if (!this.state) return;
     const script = buildInitScript(this.state.seed);
     await contextBindingBudget.installInitScript(page, SEED_RANDOM_INIT_SCRIPT_KEY, script);
-    await page.evaluate(script).catch(() => undefined);
+    await page.evaluate(buildInitScript(this.state.seed, restart)).catch(() => undefined);
   }
 
   /** Test introspection. */

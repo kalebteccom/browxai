@@ -2,6 +2,7 @@ import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/
 import {
   applyLocaleCdp,
   applyLocaleNavigator,
+  applyLocaleToPopup,
   clearLocaleCdp,
   applyTimezoneCdp,
   clearTimezoneCdp,
@@ -53,7 +54,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       batchable: true,
       deep: true,
       description:
-        "Override the session's browser locale (`navigator.language` and `languages`, and the `Intl.*` defaults). The `Accept-Language` request header does not change, so a server that picks the language from it still sends the browser's own. It applies to the current page at once, persists across navigation and new tabs, and `locale: null` clears it. Playwright's context locale is fixed at creation, so this combines CDP `Emulation.setLocaleOverride` (Intl) with an init script that patches the `navigator.language(s)` getters. On `attached` sessions both cover the session's own tab and the popups opened from it.",
+        "Override the session's browser locale (`navigator.language` and `languages`, and the `Intl.*` defaults). The `Accept-Language` request header does not change, so a server that picks the language from it still sends the browser's own. It applies to the current page at once, persists across navigation and new tabs, and `locale: null` clears it. Playwright's context locale is fixed at creation, so this combines CDP `Emulation.setLocaleOverride` (Intl) with an init script that patches the `navigator.language(s)` getters. On `attached` sessions both cover the session's own tab and the popups opened from it, before or after the call.",
       inputSchema: {
         locale: schemas.locale.describe(
           'BCP-47 locale tag, e.g. "en-US", "de-DE", "ja-JP". Pass null (or omit) to clear the override and restore the browser default.',
@@ -75,11 +76,13 @@ export function registerLiveEmulationTools(host: ToolHost): void {
           await clearLocaleCdp(requireCdp(e.session));
           await applyLocaleNavigator(scope, localePage, "");
           e.deviceEmulation.locale = undefined;
+          await e.popups?.each((popup, cdp) => applyLocaleToPopup(popup, cdp, undefined));
           return emulationResult(e, { locale: null });
         }
         await applyLocaleCdp(requireCdp(e.session), locale);
         await applyLocaleNavigator(scope, localePage, locale);
         e.deviceEmulation.locale = locale;
+        await e.popups?.each((popup, cdp) => applyLocaleToPopup(popup, cdp, locale));
         return emulationResult(e, { locale });
       } catch (err) {
         return emulationError("set_locale", err);

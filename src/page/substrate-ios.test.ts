@@ -30,6 +30,7 @@ import { IosEmulationSubstrate } from "./emulation-substrate-ios.js";
 import { IosScriptSubstrate } from "./script-substrate-ios.js";
 import { iosStorageSubstrate } from "./storage-substrate-ios.js";
 import { pngSize } from "./native-png-crop.js";
+import { SHARED_REF_HINT } from "./native-query.js";
 import type { NativeSecretGate } from "./native-secret-policy.js";
 import { SecretRegistry } from "../util/secrets.js";
 
@@ -258,7 +259,7 @@ describe("IosSnapshotSubstrate", () => {
 });
 
 describe("IosElementSubstrate re-resolves against a FRESH hierarchy", () => {
-  it("reports an unidentified ref as STALE once it moves", async () => {
+  it("finds an unidentified element with a label of its own where it moved to", async () => {
     const moved = node({
       type: "Application",
       rect: { x: 0, y: 0, width: 400, height: 800 },
@@ -285,8 +286,7 @@ describe("IosElementSubstrate re-resolves against a FRESH hierarchy", () => {
       __brand: "element",
       query: { kind: "ref", ref: cancel },
     });
-    expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
-    expect((bounds as { hint: string }).hint).toMatch(/testID/);
+    expect(bounds).toMatchObject({ kind: "bounds", rect: { y: 720 } });
   });
 
   it("refuses a ref whose element was renamed or whose namesake is left", async () => {
@@ -308,10 +308,11 @@ describe("IosElementSubstrate re-resolves against a FRESH hierarchy", () => {
         query: { kind: "ref", ref: first },
       });
       expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
+      expect((bounds as { hint: string }).hint).toMatch(/testID/);
     }
   });
 
-  it("drops the refs of a shared label that was gone from the hierarchy in between", async () => {
+  it("refuses the refs of a shared label that was gone from the hierarchy in between", async () => {
     const list = (...labels: string[]) =>
       node({
         type: "Application",
@@ -325,7 +326,40 @@ describe("IosElementSubstrate re-resolves against a FRESH hierarchy", () => {
       __brand: "element",
       query: { kind: "ref", ref: before },
     });
-    expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
+    expect(bounds).toMatchObject({ kind: "refusal", reason: "unaddressable-target" });
+  });
+
+  it("does not tap when the ref's label is shared, and says what to do", async () => {
+    const row = (y: number) =>
+      node({ type: "Button", label: "Delete", rect: { x: 0, y, width: 40, height: 40 } });
+    // One row went and another loaded: the tree reads the same as before.
+    const r = rig(node({ type: "Application", children: [row(10), row(90)] }));
+    const { tree } = await new IosSnapshotSubstrate(r.handle).compose(r.refs, []);
+    const res = await r.actions.click({ target: { ref: tree!.children[1]!.ref } });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/matches 2 elements/);
+    expect(res.error).toContain(SHARED_REF_HINT);
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
+  it("still fills a field by ref after its value changed", async () => {
+    const field = (value: string) =>
+      node({
+        type: "Application",
+        children: [
+          node({
+            type: "TextField",
+            label: "Name",
+            value,
+            rect: { x: 0, y: 10, width: 100, height: 40 },
+          }),
+        ],
+      });
+    const r = rig(field("Ann"), field("Bob"));
+    const ref = (await snapshotRefs(r)).get("Name")!;
+    const res = await r.actions.fill({ target: { ref }, value: "!" });
+    expect(res.ok).toBe(true);
+    expect(r.driver.dispatched.map((d) => d.kind)).toEqual(["tap", "typeText"]);
   });
 
   it("gives find a box and a readable hint for each of two elements of one name", async () => {

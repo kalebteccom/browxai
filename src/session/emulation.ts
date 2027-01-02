@@ -173,6 +173,21 @@ export async function applyLocaleNavigator(
   await page.evaluate(script).catch(() => undefined);
 }
 
+/** Change the locale of a popup an attached session opened earlier, or clear it.
+ *  `cdp` is the session the popup's overrides go through. A popup in the process of
+ *  the session's tab already has that tab's `Intl` override, and Chromium refuses a
+ *  second one there, so a failed override still leaves the navigator patch to do. */
+export async function applyLocaleToPopup(
+  page: Page,
+  cdp: Promise<CDPSession>,
+  locale: string | undefined,
+): Promise<void> {
+  await cdp
+    .then((s) => (locale === undefined ? clearLocaleCdp(s) : applyLocaleCdp(s, locale)))
+    .catch(() => undefined);
+  await applyLocaleNavigator(page, page, locale ?? "");
+}
+
 // ---------------- timezone (CDP-only mid-session) ----------------
 
 export async function applyTimezoneCdp(cdp: CDPSession, timezoneId: string): Promise<void> {

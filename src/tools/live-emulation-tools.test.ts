@@ -1,8 +1,10 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { registerLiveEmulationTools } from "./live-emulation-tools.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import type { SessionEntry } from "../session/registry.js";
+import { SessionPopups } from "../session/session-popups.js";
 
 type CapturedDef = {
   description: string;
@@ -256,6 +258,26 @@ describe("live-emulation-tools", () => {
       await attached.handlers.set_locale!({ locale: "fr-FR" });
       expect(attached.pageScript).toHaveBeenCalledTimes(1);
       expect(attached.contextScript).not.toHaveBeenCalled();
+    });
+
+    it("set_locale reaches the popups an attached session opened earlier", async () => {
+      const t = withPage("https://app.example/", "attached");
+      const popup = Object.assign(new EventEmitter(), {
+        isClosed: () => false,
+        addInitScript: vi.fn(async () => undefined),
+        evaluate: vi.fn(async () => undefined),
+      });
+      const cdp = { send: vi.fn(async () => undefined) };
+      t.entry.popups = new SessionPopups();
+      t.entry.popups.track(popup as never, Promise.resolve(cdp as never));
+
+      await t.handlers.set_locale!({ locale: "fr-FR" });
+      await t.handlers.set_locale!({ locale: null });
+      expect(cdp.send.mock.calls).toEqual([
+        ["Emulation.setLocaleOverride", { locale: "fr-FR" }],
+        ["Emulation.setLocaleOverride", { locale: "" }],
+      ]);
+      expect(popup.evaluate).toHaveBeenCalledTimes(2);
     });
   });
 });

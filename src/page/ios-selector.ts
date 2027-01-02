@@ -23,8 +23,15 @@
 // ranks rather than acts.
 
 import type { NativeNode } from "../engine/native-types.js";
-import { IOS_SECURE_VALUE, isSecureIosNode, roleForType } from "./ios-hierarchy.js";
-import { unquoteSelectorValue } from "./native-query.js";
+import { IOS_SECURE_VALUE, isSecureIosNode, roleForType, type IosTree } from "./ios-hierarchy.js";
+import {
+  matchShownRef,
+  resolveRecipe,
+  storedRecipe,
+  unquoteSelectorValue,
+  type NativeMatch,
+} from "./native-query.js";
+import type { RefRegistry } from "./refs.js";
 
 /** A predicate over one hierarchy node, plus the human-readable form of the
  *  query that built it — the refusal text names the latter. */
@@ -43,6 +50,29 @@ export class UnparseableSelectorError extends Error {
     );
     this.name = "UnparseableSelectorError";
   }
+}
+
+/** Every element of a fresh `tree` that `ref` can mean, by the rules the other
+ *  native engines follow (`resolveRecipe`). `shown` asks for what carries the ref
+ *  in this tree itself, for a read of something the caller just listed. Undefined
+ *  when the registry does not hold the ref. */
+export function matchIosRef(
+  tree: IosTree,
+  refs: RefRegistry,
+  ref: string,
+  shown = false,
+): NativeNode[] | undefined {
+  const nodesOf = (found: NativeMatch[]): NativeNode[] => found.map((m) => tree.nodes.get(m.node)!);
+  if (shown) return nodesOf(matchShownRef(tree, ref));
+  const stored = refs.locatorOf(ref);
+  const recipe = tree.recipes.get(ref) ?? (stored && storedRecipe(stored));
+  if (!recipe) return undefined;
+  const found = resolveRecipe(tree, recipe);
+  if (recipe.cut) return nodesOf(found);
+  // Another label under the same identifier can be another row of a list. A field can be called by its text on Android. Here the text is the value, so a
+  // field with another label at the same place is another field.
+  const nameOf = (name: string | undefined): string => (name ?? "").trim();
+  return nodesOf(found.filter((m) => nameOf(m.node.name) === nameOf(recipe.name)));
 }
 
 const ATTRIBUTE = /^\[\s*([A-Za-z][\w-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\]\s]+))\s*\]$/;

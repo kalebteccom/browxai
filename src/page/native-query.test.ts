@@ -252,6 +252,49 @@ describe("resolveRecipe on a text field named by its text", () => {
     ]);
   });
 
+  const edit = "android.widget.EditText";
+
+  it.each([
+    ["a field above it went", ["Ann", "Bob", "Cid"], 1, ["Ann", "Cid"]],
+    ["a field above it came", ["Ann", "Bob"], 1, ["Ann", "New", "Bo"]],
+    ["a field below it went", ["Ann", "Bob", "Cid"], 0, ["Amy", "Bob"]],
+  ])("refuses a retyped field when %s", (_label, before, nth, now) => {
+    const refs = new RefRegistry();
+    const recipe = stored(refs, plainRows(refs, before, edit), before[nth]!);
+    expect(resolveRecipe(plainRows(refs, now, edit), recipe)).toEqual([]);
+  });
+
+  it("follows a field that kept its text when another one went", () => {
+    const refs = new RefRegistry();
+    const recipe = stored(refs, plainRows(refs, ["Ann", "Bob"], edit), "Bob");
+    expect(resolveRecipe(plainRows(refs, ["Bob"], edit), recipe)).toHaveLength(1);
+  });
+
+  it("finds an empty field that was typed into only while no field came or went", () => {
+    const refs = new RefRegistry();
+    const before = plainRows(refs, ["Ann", ""], edit);
+    const ref = [...before.recipes].find(([, r]) => r.role === "textbox" && !r.name)![0];
+    const recipe = storedRecipe(refs.locatorOf(ref)!);
+    expect(
+      resolveRecipe(plainRows(refs, ["Ann", "Bob"], edit), recipe).map((m) => m.node.name),
+    ).toEqual(["Bob"]);
+    expect(resolveRecipe(plainRows(refs, ["Ann", "New", ""], edit), recipe)).toEqual([]);
+  });
+
+  it("counts a field the pruned tree leaves out", () => {
+    const refs = new RefRegistry();
+    const field = (attrs: string): string => `<node class="${edit}" package="com.demo" ${attrs} />`;
+    const roots = (text: string) =>
+      parseHierarchy(
+        `<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.demo">` +
+          `${field(`text="${text}"`)}${field("")}</node></hierarchy>`,
+      );
+    const pruned = composeNativeTree(roots("Ann"), refs, { prune: true });
+    expect([...pruned.recipes.values()].filter((r) => r.role === "textbox")).toHaveLength(1);
+    const recipe = stored(refs, pruned, "Ann");
+    expect(resolveRecipe(composeNativeTree(roots("Bob"), refs), recipe)).toHaveLength(1);
+  });
+
   it("returns the fields that still have the text while there are several", () => {
     const refs = new RefRegistry();
     const edit = "android.widget.EditText";

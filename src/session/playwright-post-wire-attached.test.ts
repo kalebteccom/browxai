@@ -73,7 +73,7 @@ async function wire(mode: "attached" | "incognito", answer?: unknown) {
     workspace: { root },
   } as unknown as PostWireDeps;
   await wireContext(e, e.session, deps, []);
-  return { context, page, bindings };
+  return { context, page, bindings, entry: e };
 }
 
 describe("an ask-human picker answer", () => {
@@ -116,7 +116,7 @@ describe("permission grants at open", () => {
 
 describe("emulation reapplied to new tabs", () => {
   const tab = (opener: unknown) =>
-    Object.assign(new EventEmitter(), { opener: async () => opener });
+    Object.assign(new EventEmitter(), { opener: async () => opener, isClosed: () => false });
 
   it("attached: only popups of the session's own tab", async () => {
     const { context, page } = await wire("attached");
@@ -131,9 +131,25 @@ describe("emulation reapplied to new tabs", () => {
     expect(seedPopup.mock.calls).toEqual([[popup], [nested]]);
   });
 
+  it("attached: lists the open popups of its own tab for a later change", async () => {
+    const { context, page, entry } = await wire("attached");
+    const popup = tab(page);
+    const nested = tab(popup);
+    const closed = tab(page);
+    for (const p of [tab(null), popup, nested, closed]) context.emit("page", p);
+    await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(3));
+    closed.emit("close");
+    // The opener of `nested` is gone, and it is still the session's.
+    nested.opener = async () => null;
+    const seen: unknown[] = [];
+    await entry.popups!.each(async (p) => void seen.push(p));
+    expect(seen).toEqual([popup, nested]);
+  });
+
   it("managed: every new tab", async () => {
-    const { context } = await wire("incognito");
+    const { context, entry } = await wire("incognito");
     context.emit("page", tab(null));
+    expect(entry.popups).toBeUndefined();
     await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(1));
     // The init script on its own context covers a new tab.
     expect(seedPopup).not.toHaveBeenCalled();

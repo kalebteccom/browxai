@@ -19,7 +19,7 @@
 
 import type { A11yNode } from "./a11y-types.js";
 import { walk } from "./a11y-types.js";
-import type { NativeRefRecipe } from "./native-hierarchy.js";
+import { TEXT_FIELD_ROLE, type NativeRefRecipe } from "./native-hierarchy.js";
 import type { NativeScreenView } from "./native-screen.js";
 import type { RefLocatorInputs } from "./refs.js";
 
@@ -165,6 +165,7 @@ export function storedRecipe(stored: RefLocatorInputs): NativeRefRecipe {
     ...(stored.cut && { cut: true }),
     ...(stored.sharedId && { sharedId: true }),
     ...(stored.sharedName !== undefined && { sharedName: stored.sharedName }),
+    ...(stored.textFields !== undefined && { textFields: stored.textFields }),
   };
 }
 
@@ -183,7 +184,8 @@ export function storedRecipe(stored: RefLocatorInputs): NativeRefRecipe {
  *  fits only at the recipe's place, while the number of them has not changed since
  *  (`sharedName`). A name of its own is followed to another place. A control renamed
  *  in place no longer fits, except a text field, whose name on Android is often the
- *  text typed into it. */
+ *  text typed into it. That holds only while the number of text fields is the same:
+ *  once one came or went, another field can stand at that place. */
 export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): NativeMatch[] {
   const all = entries(view);
   if (recipe.testId) return matchTestId(all, recipe);
@@ -197,17 +199,21 @@ export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): 
   const sameName = (m: NativeMatch): boolean => eq(m.node.name, recipe.name ?? "");
   const sameRole = all.filter((m) => m.node.role === recipe.role);
   const atPlace = sameRole.filter((m) => m.recipe.path === recipe.path);
-  const isField = recipe.role === "textbox";
-  if (!recipe.name) return atPlace.filter((m) => isField || sameName(m));
+  const fieldAtPlace =
+    recipe.role === TEXT_FIELD_ROLE
+      ? atPlace.filter((m) => m.recipe.textFields === recipe.textFields)
+      : [];
+  if (!recipe.name) {
+    return recipe.role === TEXT_FIELD_ROLE ? fieldAtPlace : atPlace.filter(sameName);
+  }
 
   const byName = sameRole.filter(sameName);
   if (byName.length === 1 && sameShare(byName[0]!)) {
     if (recipe.sharedName === undefined || byName[0]!.recipe.path === recipe.path) return byName;
   }
   if (byName.length > 1) return byName;
-  const retyped = isField ? atPlace.filter((m) => !sameName(m)) : [];
   // A single one left by name may be any of the earlier namesakes.
-  return retyped;
+  return fieldAtPlace.filter((m) => !sameName(m));
 }
 
 function matchTestId(all: NativeMatch[], recipe: NativeRefRecipe): NativeMatch[] {

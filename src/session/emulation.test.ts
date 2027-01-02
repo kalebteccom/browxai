@@ -11,6 +11,7 @@ import {
   reapplyAll,
   clearLocaleCdp,
   applyLocaleNavigator,
+  applyLocaleToPopup,
   applyGeolocation,
   applyPermissions,
   clearPermissions,
@@ -66,6 +67,25 @@ describe("locale (CDP-only mid-session)", () => {
     const cdp = fakeCdp();
     await clearLocaleCdp(asCdp(cdp));
     expect(cdp.send).toHaveBeenCalledWith("Emulation.setLocaleOverride", { locale: "" });
+  });
+
+  it.each([
+    { name: "sets", locale: "fr-FR", sent: "fr-FR" },
+    { name: "clears", locale: undefined, sent: "" },
+  ])("applyLocaleToPopup $name both halves through the popup", async ({ locale, sent }) => {
+    const cdp = fakeCdp();
+    const popup = fakePage();
+    await applyLocaleToPopup(asPage(popup), Promise.resolve(asCdp(cdp)), locale);
+    expect(cdp.send).toHaveBeenCalledWith("Emulation.setLocaleOverride", { locale: sent });
+    expect(popup.addInitScript).toHaveBeenCalledTimes(1);
+    expect(popup.evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("applyLocaleToPopup patches the navigator when the override is refused", async () => {
+    const popup = fakePage();
+    const refused = Promise.reject(new Error("Another locale override is already in effect"));
+    await applyLocaleToPopup(asPage(popup), refused, "fr-FR");
+    expect(popup.evaluate).toHaveBeenCalledTimes(1);
   });
 
   it("applyLocaleNavigator deduplicates identical init scripts and disposes prior on change", async () => {

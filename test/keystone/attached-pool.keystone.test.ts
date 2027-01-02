@@ -356,4 +356,67 @@ describePool("attached-target pool — two sessions, one Chrome", () => {
     },
     KEYSTONE_TIMEOUT,
   );
+
+  it(
+    "applies set_locale and seed_random to a popup the session opened before the call",
+    async () => {
+      const server = await createServer({ attachCdp: endpoint, headless: true });
+      const call = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
+        const res = await server.handlers[name]!(args);
+        return JSON.parse((res.content[0] as { text: string }).text) as T;
+      };
+      // A second connection reads the popup and holds a tab the session did not open.
+      const person = await chromium.connectOverCDP(endpoint);
+      try {
+        const context = person.contexts()[0]!;
+        const other = await context.newPage();
+        await other.goto(`${fixture.url}/`);
+        const language = (): string => navigator.language;
+        const before = await other.evaluate(language);
+
+        await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 600 });
+        await call("open_session", { session: "pop", mode: "attached" });
+        const html = `<button onclick="window.open('${fixture.url}/?popup=1')">Open</button>`;
+        const url = `data:text/html,${encodeURIComponent(html)}`;
+        await call("navigate", { session: "pop", url });
+        const opened = context.waitForEvent("page", {
+          predicate: async (p) => {
+            await p.waitForURL(/popup=1/);
+            return true;
+          },
+        });
+        expect(await call("click", { session: "pop", selector: "button" })).toMatchObject({
+          ok: true,
+        });
+        const popup = await opened;
+        await popup.waitForLoadState();
+
+        await call("set_locale", { session: "pop", locale: "fr-FR" });
+        await waitFor(async () => (await popup.evaluate(language)) === "fr-FR", {
+          timeoutMs: 10_000,
+          intervalMs: 50,
+          what: "the popup's language",
+        });
+        const intl = (): string => new Intl.NumberFormat().resolvedOptions().locale;
+        expect(await popup.evaluate(intl)).toBe("fr-FR");
+
+        const draw = async (): Promise<number> => {
+          await call("seed_random", { session: "pop", seed: 7 });
+          return popup.evaluate(() => Math.random());
+        };
+        expect(await draw()).toBe(await draw());
+        expect(await other.evaluate(language)).toBe(before);
+        expect(await other.evaluate(() => "__browxSeed" in globalThis)).toBe(false);
+
+        await call("set_locale", { session: "pop", locale: null });
+        expect(await popup.evaluate(language)).toBe(before);
+        await popup.close();
+        await other.close();
+      } finally {
+        await person.close();
+        await server.shutdown();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
 });

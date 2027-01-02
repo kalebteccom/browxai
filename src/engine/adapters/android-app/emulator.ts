@@ -32,6 +32,7 @@ import {
 import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import { androidDeviceAllowlistFrom } from "./device-config.js";
 import { partitionAndroidDevices } from "./device-discovery.js";
+import { claimEmulatorPort, localPortFree } from "./emulator-ports.js";
 
 /** Result of listing Android devices: emulators with probed properties, plus a
  *  count of non-emulator devices that are neither listed nor probed. */
@@ -59,6 +60,8 @@ export interface AndroidEmulatorDeps {
   runEmulator?: (args: readonly string[]) => Promise<string>;
   /** Start an emulator process detached and return immediately. */
   startEmulator?: StartEmulator;
+  /** Whether a local port is free for a new emulator. */
+  portFree?: (port: number) => Promise<boolean>;
   /** Injected so the readiness poll is testable without real time. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -92,6 +95,7 @@ export class AndroidEmulatorAdapter {
   private readonly io: AndroidDeviceIO;
   private readonly runEmulator: (args: readonly string[]) => Promise<string>;
   private readonly startEmulator: StartEmulator;
+  private readonly portFree: (port: number) => Promise<boolean>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
@@ -99,6 +103,7 @@ export class AndroidEmulatorAdapter {
     this.io = deps.io ?? lazyDefaultIO();
     this.runEmulator = deps.runEmulator ?? defaultRunEmulator;
     this.startEmulator = deps.startEmulator ?? startEmulatorDetached;
+    this.portFree = deps.portFree ?? localPortFree;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
   }
@@ -160,7 +165,10 @@ export class AndroidEmulatorAdapter {
    *  "Usable" is `sys.boot_completed` AND a successful package-manager call, not
    *  just an adb connection: `adb wait-for-device` returns as soon as adbd is up,
    *  which is a minute before the launcher exists, and a session opened at that
-   *  point dumps an empty hierarchy and looks like a broken app. */
+   *  point dumps an empty hierarchy and looks like a broken app.
+   *
+   *  Each boot claims its own port and waits for the serial that goes with it, so
+   *  boots that run at once never return each other's device. */
   async boot(avd: string, opts: { headless?: boolean } = {}): Promise<AndroidDeviceInfo> {
     const known = await this.avds();
     if (!known.includes(avd)) {
@@ -171,33 +179,35 @@ export class AndroidEmulatorAdapter {
           "the system image, device profile and disk allocation are the operator's choice.",
       );
     }
-    const before = new Set((await this.devices({})).map((d) => d.serial));
-    const started = await this.startEmulator([
-      "-avd",
-      avd,
-      ...(opts.headless === false ? [] : ["-no-window"]),
-      "-no-audio",
-      // Never write a snapshot back: a session that installs an app and grants
-      // permissions would otherwise persist that into the operator's AVD.
-      "-no-snapshot-save",
-    ]);
-    return this.waitForNewDevice(before, avd, started);
+    const listed = new Set((await this.rawDevices()).map((d) => d.serial));
+    const claim = await claimEmulatorPort(listed, this.portFree);
+    try {
+      const started = await this.startEmulator([
+        "-avd",
+        avd,
+        "-port",
+        String(claim.port),
+        ...(opts.headless === false ? [] : ["-no-window"]),
+        "-no-audio",
+        // Never write a snapshot back: a session that installs an app and grants
+        // permissions would otherwise persist that into the operator's AVD.
+        "-no-snapshot-save",
+      ]);
+      return await this.waitForDevice(claim.serial, avd, started);
+    } finally {
+      claim.release();
+    }
   }
 
-  private async waitForNewDevice(
-    before: Set<string>,
+  private async waitForDevice(
+    serial: string,
     avd: string,
     started: EmulatorProcess,
   ): Promise<AndroidDeviceInfo> {
     const deadline = this.now() + BOOT_TIMEOUT_MS;
     while (this.now() < deadline) {
       await this.sleep(BOOT_POLL_MS);
-      const fresh = (await this.devices({}).catch(() => [])).filter(
-        (d) => !before.has(d.serial) && d.state === "device",
-      );
-      for (const candidate of fresh) {
-        if (await this.isBooted(candidate.serial)) return candidate;
-      }
+      // First, because a process that failed does not own what is at its port.
       const failure = started.failure();
       if (failure) {
         throw new NativeDeviceError(
@@ -207,6 +217,9 @@ export class AndroidEmulatorAdapter {
             "running and a missing KVM or HAXM accelerator are the usual causes.",
         );
       }
+      const rows = await this.rawDevices().catch(() => []);
+      const up = rows.some((d) => d.serial === serial && d.state === "device");
+      if (up && (await this.isBooted(serial))) return this.describe(serial, "device");
     }
     throw new NativeDeviceError(
       "native-boot-timeout",

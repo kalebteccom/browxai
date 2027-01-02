@@ -180,6 +180,9 @@ const ROLE_BY_CLASS: Record<string, string> = {
   Spinner: "combobox",
 };
 
+/** The role of an editable text field, whose name can be the text typed into it. */
+export const TEXT_FIELD_ROLE = "textbox";
+
 /** Optional context for role mapping heuristics that depend on tree position. */
 export interface RoleForOptions {
   /** True for a top-level window root from the hierarchy dump. */
@@ -310,6 +313,9 @@ export interface NativeRefRecipe {
   /** Set when the node has no test id and its role and name have fitted several
    *  nodes: the generation of that name when this recipe was made. */
   sharedName?: number;
+  /** Set on a text field without a test id: how many text fields the whole tree had.
+   *  After another count, a field at the same place may be another one. */
+  textFields?: number;
   /** True when the underlying UiAutomator node carries `password="true"`. */
   password?: boolean;
 }
@@ -416,7 +422,21 @@ export function composeNativeTree(
     parentPath: "",
     childrenAreWindowRoots: syntheticWrapper,
   });
-  return { root, recipes: mintRefs(composed, refs, { frameId: opts.frameId, complete: true }) };
+  const recipes = mintRefs(composed, refs, {
+    frameId: opts.frameId,
+    complete: true,
+    // Counted before pruning, so a pruned and a full tree of one screen agree.
+    textFields: countTextFields(roots),
+  });
+  return { root, recipes };
+}
+
+function countTextFields(nodes: readonly NativeNode[]): number {
+  return nodes.reduce(
+    (count, node) =>
+      count + (roleFor(node) === TEXT_FIELD_ROLE ? 1 : 0) + countTextFields(node.children),
+    0,
+  );
 }
 
 /** The test ids more than one node carries. */
@@ -437,18 +457,22 @@ export function repeatedTestIds<T extends { children: T[] }>(
 
 /** Give each composed node its ref, in document order, and return the recipes by
  *  ref. This runs after the walk because a key depends on how many nodes share the
- *  node's name. `tree` says which frame was walked and whether all of it was. */
+ *  node's name. `tree` says which frame was walked and whether all of it was, and
+ *  how many text fields it has when `composed` can leave some out. */
 export function mintRefs(
   composed: ReadonlyArray<{ out: A11yNode; recipe: NativeRefRecipe }>,
   refs: RefRegistry,
-  tree: Parameters<RefRegistry["nameGenerations"]>[1],
+  tree: Parameters<RefRegistry["nameGenerations"]>[1] & { textFields?: number },
 ): Map<string, NativeRefRecipe> {
   const recipes = new Map<string, NativeRefRecipe>();
   const generationOf = refs.nameGenerations(
     composed.map((c) => c.recipe),
     tree,
   );
+  const textFields =
+    tree.textFields ?? composed.filter((c) => c.recipe.role === TEXT_FIELD_ROLE).length;
   for (const { out, recipe } of composed) {
+    if (recipe.role === TEXT_FIELD_ROLE && !recipe.testId) recipe.textFields = textFields;
     const generation = recipe.testId ? undefined : generationOf(recipe);
     if (generation !== undefined) recipe.sharedName = generation;
     const { role, name, testId, testIdAttr, path, frameId, sharedId, sharedName } = recipe;
@@ -462,6 +486,7 @@ export function mintRefs(
       frameId,
       ...(sharedId && { sharedId }),
       ...(sharedName !== undefined && { sharedName }),
+      ...(recipe.textFields !== undefined && { textFields: recipe.textFields }),
     });
     recipes.set(out.ref, recipe);
   }
