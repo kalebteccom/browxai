@@ -50,11 +50,14 @@ surface" covers.
 - Exported Playwright specs read a recorded `<NAME>` alias from the environment variable `NAME`. `browxai compile` refuses a flow that types one, as it does for `secret` inputs.
 - `end_recording` leaves out of the flow draft, and names in `warnings`, a step a flow file cannot hold: an action with no flow form such as `scroll`, or a target inside an iframe or a `contextRef`.
 - `ios-app`: `click`, `fill` and `press` refuse an element whose centre is off screen. `scroll({ by })` drags the distance asked for.
-- Native refs without a testID: on `android-app` and desktop engines a ref is stale when its control was renamed and refuses while several elements share its role and name, and on all native engines when an element with the same role and name came or went. Take a new `snapshot`.
+- Native refs without a testID: a ref is stale when its control was renamed, and when an element with the same role and name came or went. It refuses while several elements share its role and name. An `ios-app` ref to an element with a label of its own now follows it to a new place. Take a new `snapshot`. Not tried on a simulator or a phone.
+- On `android-app` and desktop engines a ref to a text field whose text changed is stale once the number of text fields changed too.
 - Desktop refs whose identifier several elements share are told apart by role, name and position, and refuse with `stale-element` when that no longer fits.
 - `grant_permissions` without an `origin` covers the origin of the current page, as documented, and a new grant for an origin replaces the earlier one.
 - `canvas_capture` returns `no-canvas` when the given `ref` or `selector` names no canvas.
-- On an attached session `set_locale` and `seed_random` stay on the session's own tab and the popups it opens afterwards.
+- On an attached session `set_locale` and `seed_random` cover the session's own tab and the popups it opened, before or after the call. Other tabs keep their own values.
+- `device_boot` starts the emulator on a port it picks from 5554 to 5584, and refuses with `native-boot-failed` when none is free. Calls that run at once each return their own emulator. Not tried on a device.
+- Windows app: a machine without a TPM can use the DPAPI fallback also when its crypto provider only reports that the device is not ready. TPM Base Services has to confirm that there is no TPM, and a settings seal made with a TPM stays refused. Not tried on such a machine.
 - The descriptions of `set_locale` and `sw_intercept_fetch` say what each one covers: `set_locale` leaves `Accept-Language` as it is, and `sw_intercept_fetch` answers requests the page makes that no service worker answers.
 - Desktop `select` refuses more than one value.
 - `linux-app`: password fields of Qt and GTK 4 apps show as `<secure>` and refuse `fill` and typing. On X11 a click where another app's popup covers the target refuses, `scroll` sends one wheel notch per 120 px, and letters refuse while Caps Lock is on.
@@ -65,6 +68,11 @@ surface" covers.
 
 ### Fixed
 
+- Windows app: the tray shows when a desktop helper that the service started is running, with its Stop control. Stop ends all of them, and each one can first release a mouse button it holds. Not tried on Windows.
+- Windows app: a service start that was cancelled no longer shows as a failure in the setup wizard and Health.
+- Windows app: when writing the settings seal fails part way, the earlier seal stays readable.
+- `linux-app` and `windows-app`: the desktop helper releases the mouse buttons it holds when its connection ends. On Windows it keeps track of more than one held button.
+- `macos-app`: a mouse button the helper holds is released in place when its `up` is refused. Not tried on a live Mac.
 - `windows-app`: typing runs its stop, human-pause and focus checks right before each chunk, and every refusal part way through reports in `sent` how many code units were typed.
 - Arguments and records masked with `applyMaskDeep`, such as diagnostics and replay data, also mask a number equal to a registered value of six or more digits, at least four after leading zeros, read as a number (`12345` for `012345`).
 - `await_human` with `secret: true` on a kind other than `input` names the wrong kind, also when the `secrets` capability is off.
