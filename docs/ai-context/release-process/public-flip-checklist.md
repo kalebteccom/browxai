@@ -30,7 +30,7 @@ Cross-references used throughout, worth keeping open on a second screen next to 
       changed 2026-12-25, so regenerate and re-review before flipping):
       `AGENTS.md`, `SECURITY.md`, `CONTRIBUTING.md`, `RELEASING.md`,
       `MAINTAINERS.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md`
-- [ ] Root `package.json` (currently `0.38.0`) set to the publish target (for
+- [ ] Root `package.json` (currently `0.38.1`) set to the publish target (for
       example `1.0.0-rc.0` for the first RC, then `1.0.0`). Plugins under
       `packages/plugins/*` are independently versioned (currently `0.1.3`); bump
       a plugin's `package.json#version` only when that plugin changed (see

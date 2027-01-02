@@ -8,7 +8,9 @@ surface" covers.
 
 ## Unreleased
 
-## [0.38.0] - 2027-01-02
+## [0.38.1] - 2027-01-02
+
+The first published release of these changes. The `v0.38.0` tag was never published.
 
 **Upgrading from 0.37.0.** On macOS, update the app along with the package, because the desktop helper changed. Remove `target` from `find` steps in flow files. Approve `byob_action` for `caches_get` in an attached session. On macOS and Linux, the server starts only on a `config.json` that its own user or root owns. A server running as root also accepts one owned by the workspace folder's owner.
 
@@ -5168,7 +5170,7 @@ First public release. The stable tool surface is frozen at this version.
   and Pi: MCP-server registration per harness plus a portable "driving browxai
   well" Agent Skill.
 
-[0.38.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.38.0
+[0.38.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.38.1
 [0.37.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.37.0
 [0.36.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.36.0
 [0.35.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.35.0
