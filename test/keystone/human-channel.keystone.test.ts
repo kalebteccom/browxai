@@ -29,6 +29,7 @@ import { createServer } from "../../src/server.js";
 import { BrowxBridge } from "../../src/helper/bridge.js";
 import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
+import { useMemoryTmp } from "./support/memory-tmp.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
 const WORLD_PREFIX = "browxai-";
@@ -206,7 +207,10 @@ async function findObservedPage(observer: Browser, marker: string): Promise<Page
   return hit!;
 }
 
+let restoreTmp: () => void = () => undefined;
+
 beforeAll(async () => {
+  restoreTmp = useMemoryTmp();
   captureTickets();
   http = createHttp((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -217,6 +221,7 @@ beforeAll(async () => {
 }, KEYSTONE_TIMEOUT);
 
 afterAll(async () => {
+  restoreTmp();
   process.stderr.write = realStderrWrite;
   await new Promise<void>((r) => http.close(() => r()));
   for (const [k, v] of Object.entries(savedEnv)) {
@@ -594,7 +599,7 @@ describe("human channel — an extension cannot pose as the human world", () => 
     }
   }
 
-  it(
+  it.concurrent(
     'an extension named "browxai" does not share the per-session world',
     async () => {
       const r = await run("browxai", {});
@@ -605,7 +610,7 @@ describe("human channel — an extension cannot pose as the human world", () => 
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "an extension that does share the world's name is refused by origin",
     async () => {
       // Force the collision the random name prevents, to pin the second check:

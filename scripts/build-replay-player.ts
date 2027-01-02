@@ -58,10 +58,25 @@ function escapeForScript(source: string): string {
 
 /** `pinned` is the fingerprint list of the panels browxai ships. It is compiled
  *  into the bundle as `__FIRST_PARTY_FINGERPRINTS__`, so a panel added to a built file
- *  afterwards cannot put itself on it and skips the reviewer's confirmation. */
-async function bundlePlayer(pinned: readonly string[]): Promise<string> {
+ *  afterwards cannot put itself on it and skips the reviewer's confirmation.
+ *
+ *  One bundle per list is kept for the life of the process: a caller that builds
+ *  many players from the same source runs esbuild once. */
+const bundles = new Map<string, Promise<string>>();
+function bundlePlayer(pinned: readonly string[]): Promise<string> {
+  const key = JSON.stringify(pinned);
+  const cached = bundles.get(key);
+  if (cached) return cached;
+  const made = buildBundle(key);
+  bundles.set(key, made);
+  // A failed build is not kept: the next caller runs it again.
+  made.catch(() => bundles.delete(key));
+  return made;
+}
+
+async function buildBundle(fingerprints: string): Promise<string> {
   const result = await build({
-    define: { __FIRST_PARTY_FINGERPRINTS__: JSON.stringify(pinned) },
+    define: { __FIRST_PARTY_FINGERPRINTS__: fingerprints },
     entryPoints: [join(PLAYER_SRC, "main.ts")],
     bundle: true,
     format: "iife",

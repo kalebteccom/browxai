@@ -31,6 +31,7 @@ import { BrowxBridge, type PendingDetection } from "../../src/helper/bridge.js";
 import { startUntilWatch } from "../../src/page/until-watch.js";
 import { startFakeDaemon, type FakeDaemon } from "../../src/helper/__fixtures__/operator-daemon.js";
 import { waitFor } from "./fixture.js";
+import { useMemoryTmp } from "./support/memory-tmp.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -44,10 +45,18 @@ const PASSWORD = "hunter2-never-logged";
 // The page signs itself in after this long, so the ask-time probe sees the form.
 const SELF_SUBMIT_MS = 2_500;
 
+// The page changes what an `until` condition watches after this long, so the watch
+// starts on the page as it was, also while other sessions launch beside it.
+const CHANGE_MS = 3_000;
+
+// For a sign-in that must still be on the page when the ask starts, in the cases
+// that launch beside others. Too late an ask would pass without testing anything.
+const SLOW_SUBMIT_MS = 5_000;
+
 const page = (title: string, body: string): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
-const selfSubmitting = (action: string): string =>
+const selfSubmitting = (action: string, ms = SELF_SUBMIT_MS): string =>
   page(
     "Sign in",
     `<form id="f" method="post" action="${action}">
@@ -57,7 +66,7 @@ const selfSubmitting = (action: string): string =>
      <script>setTimeout(() => {
        document.getElementById("pw").value = ${JSON.stringify(PASSWORD)};
        document.getElementById("f").submit();
-     }, ${SELF_SUBMIT_MS});</script>`,
+     }, ${ms});</script>`,
   );
 
 const later = (ms: number, js: string, body = ""): string =>
@@ -65,11 +74,12 @@ const later = (ms: number, js: string, body = ""): string =>
 
 const ROUTES: Record<string, (res: ServerResponse) => void> = {
   "GET /auto-login": (r) => html(r, selfSubmitting("/auto-login")),
+  "GET /slow-login": (r) => html(r, selfSubmitting("/auto-login", SLOW_SUBMIT_MS)),
   "POST /auto-login": (r) => redirect(r, "/hop1"),
   "GET /hop1": (r) => redirect(r, `/hop2?code=${SECRET_QUERY}`),
   "GET /hop2": (r) => redirect(r, "/home"),
   "GET /home": (r) => html(r, page("Home", "<h1>Welcome back</h1>")),
-  "GET /mfa-login": (r) => html(r, selfSubmitting("/mfa-login")),
+  "GET /mfa-login": (r) => html(r, selfSubmitting("/mfa-login", SLOW_SUBMIT_MS)),
   "POST /mfa-login": (r) => redirect(r, "/mfa"),
   "GET /mfa": (r) =>
     html(
@@ -80,20 +90,24 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
       ),
     ),
   "GET /plain-nav": (r) =>
-    html(r, later(800, `location.href = "/home";`, "<p>Pick an account</p>")),
+    html(r, later(CHANGE_MS, `location.href = "/home";`, "<p>Pick an account</p>")),
   "GET /cookie-later": (r) =>
-    html(r, later(1_000, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
+    html(r, later(CHANGE_MS, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
   // The cookie exists in the context but a request to this page would not carry it.
   "GET /cookie-elsewhere": (r) =>
     html(
       r,
-      later(1_000, `document.cookie = "other=${COOKIE_VALUE}; path=/elsewhere";`, "<p>wait</p>"),
+      later(
+        CHANGE_MS,
+        `document.cookie = "other=${COOKIE_VALUE}; path=/elsewhere";`,
+        "<p>wait</p>",
+      ),
     ),
   "GET /selectors": (r) =>
     html(
       r,
       later(
-        1_000,
+        CHANGE_MS,
         `document.getElementById("spinner").remove();
          const a = document.createElement("div"); a.id = "avatar"; a.textContent = "P";
          document.body.appendChild(a);`,
@@ -101,7 +115,7 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
       ),
     ),
   "GET /leave": (r) =>
-    html(r, later(1_000, `location.href = "/elsewhere?token=${SECRET_QUERY}";`, "<p>bye</p>")),
+    html(r, later(CHANGE_MS, `location.href = "/elsewhere?token=${SECRET_QUERY}";`, "<p>bye</p>")),
   "GET /elsewhere": (r) => html(r, page("Elsewhere", "<p>here</p>")),
 };
 
@@ -122,6 +136,7 @@ const savedEnv = Object.fromEntries(
 
 let http: Server;
 let base: string;
+let restoreTmp: () => void = () => undefined;
 
 function isolateEnv(prefix: string): string {
   for (const k of Object.keys(process.env))
@@ -150,6 +165,7 @@ function caller(server: Server_) {
 }
 
 beforeAll(async () => {
+  restoreTmp = useMemoryTmp();
   process.stderr.write = (chunk: unknown, ...rest: unknown[]) => {
     stderrLog.push(String(chunk));
     return (realStderrWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
@@ -167,6 +183,7 @@ beforeAll(async () => {
 }, KEYSTONE_TIMEOUT);
 
 afterAll(async () => {
+  restoreTmp();
   process.stderr.write = realStderrWrite;
   http.closeAllConnections();
   await new Promise<void>((r) => http.close(() => r()));
@@ -228,18 +245,6 @@ describeChromium("await_human until: the MCP handlers", () => {
   );
 
   it(
-    "an MFA step stays pending until the timeout",
-    async () => {
-      const session = await on("/mfa-login");
-      const r = await call("await_human", { session, prompt: "Sign in", timeoutMs: 9_000 });
-      expect(r).toMatchObject({ value: null, timedOut: true });
-      expect(r.completedBy).toBeUndefined();
-      expect(r.detected).toBeUndefined();
-    },
-    KEYSTONE_TIMEOUT,
-  );
-
-  it(
     "until on confirm, choose or input is refused before anyone is asked",
     async () => {
       const session = await on("/home");
@@ -267,6 +272,57 @@ describeChromium("await_human until: the MCP handlers", () => {
   );
 
   it(
+    "a selector that does not parse is refused before anyone is asked",
+    async () => {
+      const session = await on("/home");
+      const logged = stderrLog.length;
+      const r = await call("await_human", {
+        session,
+        prompt: "x",
+        until: { selectorVisible: "div[[[" },
+      });
+      expect(String(r.error)).toBe("await_human: until.selectorVisible is not a valid selector");
+      expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a cookie condition for another site is refused before anyone is asked",
+    async () => {
+      const off = await on("/home");
+      const logged = stderrLog.length;
+      const refused = await call("await_human", {
+        session: off,
+        prompt: "x",
+        until: { cookie: { name: "sid", domain: "example.com" } },
+      });
+      expect(String(refused.error)).toContain("until.cookie.domain must be the asking page's site");
+      expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  // These hold a session of their own for seconds and read nothing shared, so
+  // they run side by side. The cases above and below slice the shared stderr log
+  // or bound a duration, so they run alone.
+  it.concurrent(
+    "an MFA step stays pending until the timeout",
+    async () => {
+      const session = await on("/mfa-login");
+      const r = await call("await_human", {
+        session,
+        prompt: "Sign in",
+        timeoutMs: SLOW_SUBMIT_MS + 8_000,
+      });
+      expect(r).toMatchObject({ value: null, timedOut: true });
+      expect(r.completedBy).toBeUndefined();
+      expect(r.detected).toBeUndefined();
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it.concurrent(
     "a cookie condition completes by name, and the value goes nowhere",
     async () => {
       const session = await on("/cookie-later");
@@ -285,7 +341,7 @@ describeChromium("await_human until: the MCP handlers", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "selectorVisible and selectorGone complete together",
     async () => {
       const session = await on("/selectors");
@@ -300,7 +356,7 @@ describeChromium("await_human until: the MCP handlers", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "urlLeft completes on the new page, with the query dropped",
     async () => {
       const session = await on("/leave");
@@ -319,41 +375,15 @@ describeChromium("await_human until: the MCP handlers", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
-    "a selector that does not parse is refused before anyone is asked",
-    async () => {
-      const session = await on("/home");
-      const logged = stderrLog.length;
-      const r = await call("await_human", {
-        session,
-        prompt: "x",
-        until: { selectorVisible: "div[[[" },
-      });
-      expect(String(r.error)).toBe("await_human: until.selectorVisible is not a valid selector");
-      expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
-    },
-    KEYSTONE_TIMEOUT,
-  );
-
-  it(
+  it.concurrent(
     "a cookie condition sees only what the page's own requests would carry",
     async () => {
-      const off = await on("/home");
-      const logged = stderrLog.length;
-      const refused = await call("await_human", {
-        session: off,
-        prompt: "x",
-        until: { cookie: { name: "sid", domain: "example.com" } },
-      });
-      expect(String(refused.error)).toContain("until.cookie.domain must be the asking page's site");
-      expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
-
       // The cookie lands in the context on another path: never seen from here.
       const session = await on("/cookie-elsewhere");
       const r = await call("await_human", {
         session,
         prompt: "Sign in",
-        timeoutMs: 5_000,
+        timeoutMs: 10_000,
         until: { cookie: { name: "other" }, settleMs: 500 },
       });
       expect(r).toMatchObject({ timedOut: true });
@@ -362,22 +392,29 @@ describeChromium("await_human until: the MCP handlers", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
-    "until none, and a page with no sign-in surface, are never ended by detection",
+  it.concurrent(
+    "until none is never ended by detection",
     async () => {
-      const none = await on("/auto-login");
+      const none = await on("/slow-login");
       const off = await call("await_human", {
         session: none,
         prompt: "Sign in",
-        timeoutMs: SELF_SUBMIT_MS + 5_000,
+        timeoutMs: SLOW_SUBMIT_MS + 8_000,
         until: "none",
       });
       expect(off).toMatchObject({ timedOut: true });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it.concurrent(
+    "a page with no sign-in surface is never ended by detection",
+    async () => {
       const plain = await on("/plain-nav");
       const notArmed = await call("await_human", {
         session: plain,
         prompt: "Pick the right account, then press Done",
-        timeoutMs: 5_000,
+        timeoutMs: 11_000,
       });
       expect(notArmed).toMatchObject({ timedOut: true });
       expect(notArmed.completedBy).toBeUndefined();
@@ -487,7 +524,7 @@ describeChromium("await_human until: Done during the countdown", () => {
     return { waiting, watch, outcome, pending: pendings[0]! };
   }
 
-  it(
+  it.concurrent(
     "the person's Done wins while detection waits out the countdown",
     async () => {
       const bridge = new BrowxBridge();
@@ -507,7 +544,7 @@ describeChromium("await_human until: Done during the countdown", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "Not yet keeps the wait open; only Done ends it",
     async () => {
       const bridge = new BrowxBridge();

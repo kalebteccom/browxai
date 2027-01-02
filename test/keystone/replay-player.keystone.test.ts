@@ -69,6 +69,7 @@ import {
 import { parsePanelManifest, type PanelManifest } from "../../src/replay/panel-manifest.js";
 import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
+import { useMemoryTmp } from "./support/memory-tmp.js";
 
 const KEYSTONE_TIMEOUT = 180_000;
 
@@ -113,7 +114,7 @@ interface LeakEvent {
 }
 
 interface LeakServer {
-  /** Every event in order. `log.length` is the mark a case takes before it runs. */
+  /** Every event in order. */
   log: LeakEvent[];
   url: string;
   udpPort: number;
@@ -186,42 +187,39 @@ async function startLeakServer(): Promise<LeakServer> {
   return leak;
 }
 
-const leakTotal = (): number => leak.log.length;
-
-/** True when something reached the leak server within `ms`, false when the
- *  window passed with nothing. A wait on the log, not a sleep: it returns as
- *  soon as a leak shows up and is the settle window for a case that expects
- *  none. */
-async function leakedWithin(ms: number, since: number): Promise<boolean> {
+/** A case with a leak server of its own. Nothing another case or an earlier page
+ *  sends can reach it, so every event on it belongs to this case, and the cases
+ *  can run side by side. */
+const leakCase = (run: (leak: LeakServer) => Promise<void>) => async (): Promise<void> => {
+  const leak = await startLeakServer();
   try {
-    await waitFor(() => leakTotal() > since, {
-      timeoutMs: ms,
-      intervalMs: 50,
-      what: "a request, connection or datagram on the leak server",
-    });
-    return true;
-  } catch {
-    return false;
+    await run(leak);
+  } finally {
+    await leak.close();
   }
+};
+
+/** Returns once something reached the leak server, or after `ms` with nothing.
+ *  The settle window for a case that expects none. */
+async function leakWindow(leak: LeakServer, ms: number): Promise<void> {
+  await waitFor(() => leak.log.length > 0, {
+    timeoutMs: ms,
+    intervalMs: 50,
+    what: "a request, connection or datagram on the leak server",
+  }).catch(() => undefined);
 }
 
 /** The leak log as one line per event, for an assertion message. */
-function describeLeaks(since: number): string[] {
-  return leak.log
-    .slice(since)
-    .map(
-      (e) =>
-        `${e.kind}${e.method ? ` ${e.method}` : ""}${e.path ? ` ${e.path}` : ""} from :${e.source ?? "?"}${e.detail ? ` (${e.detail})` : ""}`,
-    );
+function describeLeaks(leak: LeakServer): string[] {
+  return leak.log.map(
+    (e) =>
+      `${e.kind}${e.method ? ` ${e.method}` : ""}${e.path ? ` ${e.path}` : ""} from :${e.source ?? "?"}${e.detail ? ` (${e.detail})` : ""}`,
+  );
 }
 
-/** A mark to count from. It waits for the leak server to go quiet first, so
- *  traffic that an earlier case or an earlier page left in flight (a late STUN
- *  retry, a socket closing) is not counted against this one. What arrived
- *  while waiting is printed, so a leftover shows in the output. */
-async function quietMark(quietMs = 1000): Promise<number> {
-  const start = leak.log.length;
-  let length = start;
+/** Wait until the leak server saw nothing new for `quietMs`. */
+async function goneQuiet(leak: LeakServer, quietMs: number): Promise<void> {
+  let length = leak.log.length;
   let changed = Date.now();
   await waitFor(
     () => {
@@ -233,18 +231,14 @@ async function quietMark(quietMs = 1000): Promise<number> {
     },
     { timeoutMs: 15_000, intervalMs: 100, what: "the leak server to go quiet" },
   ).catch(() => undefined);
-  if (leak.log.length > start) {
-    console.log(`leak server: late traffic before this case:\n${describeLeaks(start).join("\n")}`);
-  }
-  return leak.log.length;
 }
 
 /** Wait out the settle window, then require an empty log. The diff shows every
  *  event (kind, method, path, source port, fetch destination), so a failure in
  *  CI names what reached the server. */
-async function expectNoLeak(since: number, ms = LEAK_SETTLE_MS): Promise<void> {
-  await leakedWithin(ms, since);
-  expect(describeLeaks(since), "events on the leak server").toEqual([]);
+async function expectNoLeak(leak: LeakServer, ms = LEAK_SETTLE_MS): Promise<void> {
+  await leakWindow(leak, ms);
+  expect(describeLeaks(leak), "events on the leak server").toEqual([]);
 }
 
 /** The leak window for a case that expects no leak. Long enough for a blocked
@@ -313,35 +307,20 @@ const chromePath = chromeGate.path;
 const describePlayer = gatedDescribe(chromeGate);
 
 let fixture: Fixture;
-let leak: LeakServer;
-let chrome: ChildProcess;
 let endpoint: string;
+/** One connection to a second Chrome, which only holds player pages. */
+let reviewer: Browser;
 let workspace: string;
-let profileDir: string;
+const chromes: Array<{ proc: ChildProcess; profileDir: string }> = [];
+let restoreTmp: () => void = () => undefined;
 const savedEnv: Record<string, string | undefined> = {};
 
-beforeAll(async () => {
-  for (const k of Object.keys(process.env)) {
-    if (k.startsWith("BROWX_") && k !== "BROWX_CHANNEL") {
-      savedEnv[k] = process.env[k];
-      delete process.env[k];
-    }
-  }
-  workspace = mkdtempSync(join(tmpdir(), "browx-replay-player-"));
-  process.env.BROWX_WORKSPACE = workspace;
-  // `file-io`: the review half opens the packed player through `navigate` from
-  // a `file:` URL, which needs it. The player is written inside the workspace.
-  process.env.BROWX_CAPABILITIES =
-    "read,navigation,action,human,byob-attach,eval,self-approval,file-io";
-
-  fixture = await startFixture();
-  leak = await startLeakServer();
-  if (!chromeGate.run) return;
-
-  profileDir = mkdtempSync(join(tmpdir(), "browx-replay-player-profile-"));
+/** Start a Chrome with a fresh profile and return its CDP endpoint. */
+async function startChrome(): Promise<string> {
+  const profileDir = mkdtempSync(join(tmpdir(), "browx-replay-player-profile-"));
   const port = await freePort();
-  endpoint = `http://127.0.0.1:${port}`;
-  chrome = spawn(
+  const url = `http://127.0.0.1:${port}`;
+  const proc = spawn(
     chromePath,
     [
       "--headless=new",
@@ -356,21 +335,49 @@ beforeAll(async () => {
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
+  chromes.push({ proc, profileDir });
   let stderr = "";
-  chrome.stderr?.on("data", (c: Buffer) => {
+  proc.stderr?.on("data", (c: Buffer) => {
     stderr += c.toString();
   });
-  await waitForCdp(endpoint, chrome, () => stderr);
+  await waitForCdp(url, proc, () => stderr);
+  return url;
+}
+
+beforeAll(async () => {
+  restoreTmp = useMemoryTmp();
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("BROWX_") && k !== "BROWX_CHANNEL") {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+  }
+  workspace = mkdtempSync(join(tmpdir(), "browx-replay-player-"));
+  process.env.BROWX_WORKSPACE = workspace;
+  // `file-io`: the review half opens the packed player through `navigate` from
+  // a `file:` URL, which needs it. The player is written inside the workspace.
+  process.env.BROWX_CAPABILITIES =
+    "read,navigation,action,human,byob-attach,eval,self-approval,file-io";
+
+  fixture = await startFixture();
+  if (!chromeGate.run) return;
+
+  endpoint = await startChrome();
+  reviewer = await chromium.connectOverCDP(await startChrome());
 }, KEYSTONE_TIMEOUT);
 
 afterAll(async () => {
-  if (chrome && chrome.exitCode === null) {
-    const exited = new Promise((r) => chrome.once("exit", r));
-    chrome.kill();
-    await exited;
+  restoreTmp();
+  await reviewer?.close().catch(() => undefined);
+  for (const { proc, profileDir } of chromes) {
+    if (proc.exitCode === null) {
+      const exited = new Promise((r) => proc.once("exit", r));
+      proc.kill();
+      await exited;
+    }
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
   }
   await fixture?.close();
-  await leak?.close();
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -378,7 +385,6 @@ afterAll(async () => {
   delete process.env.BROWX_WORKSPACE;
   delete process.env.BROWX_CAPABILITIES;
   if (workspace) rmSync(workspace, { recursive: true, force: true });
-  if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
 }, KEYSTONE_TIMEOUT);
 
 type Call = <T>(name: string, args: Record<string, unknown>) => Promise<T>;
@@ -609,7 +615,7 @@ async function captureSession(): Promise<Captured> {
 
 /** An artifact whose recorded page points every kind of subresource at the leak
  *  server: in the first snapshot, and again in a node added later. */
-async function remoteAssetsArtifact(): Promise<string> {
+async function remoteAssetsArtifact(leak: LeakServer, name: string): Promise<string> {
   const clockOrigin = Date.now() - 10_000;
   const at = (path: string): string => `${leak.url}/recorded/${path}`;
   let id = 1;
@@ -666,7 +672,7 @@ async function remoteAssetsArtifact(): Promise<string> {
       },
     },
   ];
-  return domArtifact("remote-assets", clockOrigin, payloads);
+  return domArtifact(name, clockOrigin, payloads);
 }
 
 /** An artifact whose recorded page opens a modal dialog after its snapshot. */
@@ -794,13 +800,12 @@ async function packPlayer(
  *  panel runs in a sandboxed frame with an opaque origin, which `eval_js` from
  *  the player page cannot reach and a frame locator can.
  *
- *  The page lives in a fresh browser context. The default context still carries
+ *  The page lives in a fresh context of the second Chrome. The first one carries
  *  the init script the capture half installed, and that script keeps recording
  *  every page and frame opened in it, including the replay frame and the panel
  *  frames, which is not what a reviewer's browser does. */
 async function openPlayerPage(url: string): Promise<{ page: Page; done: () => Promise<void> }> {
-  const browser = await chromium.connectOverCDP(endpoint);
-  const context = await browser.newContext();
+  const context = await reviewer.newContext();
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForSelector('body[data-player-state="ready"]', { timeout: 30_000 });
@@ -808,7 +813,6 @@ async function openPlayerPage(url: string): Promise<{ page: Page; done: () => Pr
     page,
     done: async () => {
       await context.close().catch(() => undefined);
-      await browser.close().catch(() => undefined);
     },
   };
 }
@@ -883,7 +887,7 @@ function baseUrlPanel(): PanelManifest {
 
 /** Tries every route to the leak server that a script can build from strings.
  *  Reports what each attempt did once all of them settled. */
-function channelsPanel(): PanelManifest {
+function channelsPanel(leak: LeakServer): PanelManifest {
   return panelFrom(
     "channels",
     `registerPanel({ mount() {
@@ -967,7 +971,7 @@ function injectPanel(): PanelManifest {
  *  not enforce them the runtime has frozen the same sinks, and as a last line
  *  removes a link after insertion, which is too late for a browser that starts
  *  the hint on insertion. */
-function preconnectPanel(): PanelManifest {
+function preconnectPanel(leak: LeakServer): PanelManifest {
   return panelFrom(
     "preconnect",
     `registerPanel({ mount() {
@@ -1046,10 +1050,17 @@ const NAVIGATION_FORMS = [
   ["anchor", "an anchor with an http href, clicked"],
 ] as const;
 
+/** What a navigation panel posts to the player page right before it tries to move
+ *  its frame. A message outlives the frame. A console line can be lost with it. */
+const NAV_ATTEMPT = "nav-attempt";
+
 /** The forms whose refused navigation still opens a connection to the host. */
 const HOST_NAME_LEAK_FORMS: ReadonlySet<string> = new Set(["http-href", "http-replace"]);
 
-function navigationPanel(id: (typeof NAVIGATION_FORMS)[number][0]): PanelManifest {
+function navigationPanel(
+  leak: LeakServer,
+  id: (typeof NAVIGATION_FORMS)[number][0],
+): PanelManifest {
   const target = `const target = ${hostile(leak.url)} + '/nav-${id}';`;
   const doc = `const doc = '<scr' + 'ipt>' + 'fe' + 'tch(' + JSON.stringify(target) + ')' + '</scr' + 'ipt>';`;
   const body: Record<(typeof NAVIGATION_FORMS)[number][0], string> = {
@@ -1078,7 +1089,10 @@ function navigationPanel(id: (typeof NAVIGATION_FORMS)[number][0]): PanelManifes
       b.click();
     } catch (e) {}`,
   };
-  return panelFrom(`nav-${id}`, `registerPanel({ mount() { ${target} ${body[id]} } });`);
+  return panelFrom(
+    `nav-${id}`,
+    `registerPanel({ mount() { ${target} parent.postMessage("${NAV_ATTEMPT}", "*"); ${body[id]} } });`,
+  );
 }
 
 /** One script run in two places. In the sandboxed panel frame every step must be
@@ -1087,7 +1101,7 @@ function navigationPanel(id: (typeof NAVIGATION_FORMS)[number][0]): PanelManifes
  *  frame held. The script steps are the attack on hash sources: an external
  *  script whose `integrity` is a hash the panel read out of its own policy,
  *  with the data to send in the URL, set by every route a script has. */
-function probeScript(): string {
+function probeScript(leak: LeakServer): string {
   const http = hostile(leak.url);
   return `registerPanel({ mount() {
     const out = {};
@@ -1179,6 +1193,10 @@ async function tallyOf(page: Page, id: string): Promise<Record<string, string>> 
   return JSON.parse(text ?? "{}") as Record<string, string>;
 }
 
+// The cases that open their own player page and, where they need one, their own
+// leak server run side by side: most of their time is a window in which nothing
+// may reach that server. The cases that drive a browxai session share one Chrome
+// and run alone.
 describePlayer("replay player keystone — capture with browxai, review with browxai", () => {
   let captured: Captured;
   let playerUrl: string;
@@ -1267,7 +1285,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "keeps the open tab, the time and the filters across a reload",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
@@ -1301,7 +1319,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "keeps the speed and Skip idle across a reload",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
@@ -1320,7 +1338,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "starts over when Play is pressed after the replay finished",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
@@ -1362,13 +1380,13 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "shows the artifact picked last, even when an earlier one finishes reading later",
-    async () => {
+    leakCase(async (leak) => {
       const { page, done } = await openPlayerPage(playerUrl);
       try {
         const steps = await page.locator("#steps li.step").count();
-        const slow = await remoteAssetsArtifact();
+        const slow = await remoteAssetsArtifact(leak, "remote-assets-slow");
         // Hold the first read until the second pick has had time to mount.
         await page.evaluate(() => {
           const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!
@@ -1391,11 +1409,11 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "works from the keyboard: the strip, the step list and the tabs",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
@@ -1435,7 +1453,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "keeps the keyboard in the player when the recorded page opens a modal dialog",
     async () => {
       const url = await packPlayer(await modalDialogArtifact(), "modal-dialog.html");
@@ -1459,12 +1477,15 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "opens a second artifact in the same page with one stage, one set of tabs and live controls",
-    async () => {
+    leakCase(async (leak) => {
       const { page, done } = await openPlayerPage(playerUrl);
       try {
-        await page.setInputFiles("#file-picker", await remoteAssetsArtifact());
+        await page.setInputFiles(
+          "#file-picker",
+          await remoteAssetsArtifact(leak, "remote-assets-second"),
+        );
         await waitFor(async () => (await page.locator("#steps li.step").count()) === 1, {
           timeoutMs: 20_000,
           what: "the second artifact's step list",
@@ -1493,15 +1514,17 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "opens a recording full of remote URLs and contacts none of them",
-    async () => {
-      const url = await packPlayer(await remoteAssetsArtifact(), "remote-assets.html");
-      const since = await quietMark();
+    leakCase(async (leak) => {
+      const url = await packPlayer(
+        await remoteAssetsArtifact(leak, "remote-assets"),
+        "remote-assets.html",
+      );
       const { page, done } = await openPlayerPage(url);
       try {
         await page.locator("#steps li.step").first().click();
@@ -1512,11 +1535,11 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         expect(await replayed.locator("#added").getAttribute("src")).toBe(
           `${leak.url}/recorded/added.png`,
         );
-        await expectNoLeak(since);
+        await expectNoLeak(leak);
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
@@ -2112,7 +2135,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     },
     KEYSTONE_TIMEOUT,
   );
-  it(
+  it.concurrent(
     "runs the element panel in a sandboxed frame over the real log, and a row click seeks the player",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
@@ -2157,9 +2180,9 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "counts what reaches the leak server: requests, connections and datagrams",
-    async () => {
+    leakCase(async (leak) => {
       // The leak server counts what node itself sends it by HTTP, TCP and UDP.
       // That proves the counters work. It says nothing about what Chromium
       // sends: whether a preconnect or a STUN probe from a browser reaches
@@ -2174,13 +2197,13 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       );
       udp.close();
       await waitFor(() => leak.datagrams > before.d, { what: "the control datagram" });
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "reaches the leak server over HTTP and with an external script from a page with no policy and no hardening",
-    async () => {
+    leakCase(async (leak) => {
       // The positive control for the hardened cases below: the same probe, in a
       // bare page. What a bare page demonstrably does in CI is asserted: the
       // fetch and an external script reach the server over HTTP. A TCP
@@ -2188,14 +2211,14 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       // headless Chromium in CI does not always send them, so they are recorded
       // in the output and not asserted. For those two channels a zero in the
       // hardened frame proves nothing here, and the proof is the refusal.
-      const url = await writeHarness("probe-harness.html", probeScript());
-      const mark = await quietMark();
-      const browser = await chromium.connectOverCDP(endpoint);
-      const context = await browser.newContext();
+      const url = await writeHarness("probe-harness.html", probeScript(leak));
+      const context = await reviewer.newContext();
       try {
         const page = await context.newPage();
-        await page.goto(url);
-        const seen = (): string[] => leak.log.slice(mark).map((e) => e.path ?? e.kind);
+        // Not the load event: the probe rewrites the document on a timer, and on
+        // a slow box that can come before it.
+        await page.goto(url, { waitUntil: "commit" });
+        const seen = (): string[] => leak.log.map((e) => e.path ?? e.kind);
         const has = (prefix: string): boolean => seen().some((x) => x.startsWith(prefix));
         await waitFor(() => has("/probe-fetch") && has("/probe-script-create"), {
           timeoutMs: 20_000,
@@ -2208,8 +2231,8 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           scriptAttributeNS: () => has("/probe-script-attributens"),
           scriptNamedItem: () => has("/probe-script-nameditem"),
           scriptWrite: () => has("/probe-script-write"),
-          tcpPreconnect: () => leak.log.slice(mark).some((e) => e.kind === "tcp-connection"),
-          udpStun: () => leak.log.slice(mark).some((e) => e.kind === "udp-datagram"),
+          tcpPreconnect: () => leak.log.some((e) => e.kind === "tcp-connection"),
+          udpStun: () => leak.log.some((e) => e.kind === "udp-datagram"),
         };
         // A bounded wait for the slower channels, then report each one.
         await waitFor(() => Object.values(channels).every((moved) => moved()), {
@@ -2220,26 +2243,27 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           Object.entries(channels).map(([k, moved]) => [k, moved()]),
         );
         console.log(`probe control in a bare page, per channel: ${JSON.stringify(report)}`);
-        console.log(`probe control leak log:\n${describeLeaks(mark).join("\n")}`);
+        console.log(`probe control leak log:\n${describeLeaks(leak).join("\n")}`);
       } finally {
         await context.close().catch(() => undefined);
-        await browser.close().catch(() => undefined);
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
   /** Run the probe panel in the sandboxed frame and check every form of the
    *  attack against the leak server, one form at a time. */
-  async function runProbe(file: string, options: { stripTrustedTypes?: boolean }): Promise<void> {
+  async function runProbe(
+    leak: LeakServer,
+    file: string,
+    options: { stripTrustedTypes?: boolean },
+  ): Promise<void> {
     const url = await packPlayer(
       captured.artifactPath,
       file,
-      [panelFrom("probe", probeScript())],
+      [panelFrom("probe", probeScript(leak))],
       options,
     );
-    const since = await quietMark();
-    const pathsBefore = leak.paths.length;
     const { page, done } = await openPlayerPage(url);
     try {
       await approvePanels(page, 1);
@@ -2257,9 +2281,9 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       for (const name of ["preconnect", "webrtc", ...forms]) {
         expect(outcome[name], name).toBe("blocked");
       }
-      await expectNoLeak(since);
+      await expectNoLeak(leak);
       // The leak server counted nothing for any form, by name.
-      const seen = leak.paths.slice(pathsBefore);
+      const seen = leak.paths;
       for (const form of [
         "create",
         "attribute",
@@ -2280,9 +2304,9 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     }
   }
 
-  it(
+  it.concurrent(
     "refuses an external script that borrows its own policy hash as integrity, by every route",
-    async () => {
+    leakCase(async (leak) => {
       // Without a nonce, a CSP3 hash source can authorize an external script
       // whose integrity matches, and the request leaves before the check fails.
       // The panel sets src and integrity by property, setAttribute,
@@ -2290,23 +2314,23 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       // parsed copy imported into the document, innerHTML and document.write,
       // with the data in the query string. Trusted Types are on here, which is
       // the primary control in Chromium.
-      await runProbe("probe-panel.html", {});
-    },
+      await runProbe(leak, "probe-panel.html", {});
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "refuses the same attacks with Trusted Types stripped from the policy, on the runtime guards alone",
-    async () => {
+    leakCase(async (leak) => {
       // The fallback layer, proven on its own. The player copy under test has
       // no Trusted Types directives in its panel policy. The shipped player is
       // never built this way.
-      await runProbe("probe-panel-no-tt.html", { stripTrustedTypes: true });
-    },
+      await runProbe(leak, "probe-panel-no-tt.html", { stripTrustedTypes: true });
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "keeps the player's path and fragment out of reach of a panel",
     async () => {
       const url = await packPlayer(captured.artifactPath, "base-url.html", [baseUrlPanel()]);
@@ -2322,7 +2346,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "asks before it runs a panel that is not part of browxai, and sends it nothing until then",
     async () => {
       const extra = await loadPanelDirectory(join(PANELS_DIR, "response-times"));
@@ -2382,11 +2406,12 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "holds a panel that builds every network route from strings at run time",
-    async () => {
-      const url = await packPlayer(captured.artifactPath, "channels-panel.html", [channelsPanel()]);
-      const since = await quietMark();
+    leakCase(async (leak) => {
+      const url = await packPlayer(captured.artifactPath, "channels-panel.html", [
+        channelsPanel(leak),
+      ]);
       const { page, done } = await openPlayerPage(url);
       try {
         await approvePanels(page, 1);
@@ -2414,7 +2439,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         // Nothing arrived over HTTP, TCP or UDP. Only the HTTP counter is shown
         // to move for this probe in a bare page in CI. For TCP and UDP the proof
         // is the outcome above: the constructor and the element were refused.
-        await expectNoLeak(since);
+        await expectNoLeak(leak);
         // The rest of the player is unaffected by the failed panel.
         expect(
           await page.locator('.panel-tab[data-panel-id="network"]').getAttribute("data-empty"),
@@ -2422,14 +2447,14 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
   for (const [id, label] of NAVIGATION_FORMS) {
-    it(
+    it.concurrent(
       `stops a panel that tries to move its frame by ${label}`,
-      async () => {
+      leakCase(async (leak) => {
         // The panel reports nothing, so the leak server is the only witness. A
         // navigation that was allowed leaves within milliseconds, and a data: or
         // blob: document that loaded would fetch from the server.
@@ -2442,35 +2467,44 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         // most one connection for the one attempt. They record the connection and
         // do not require it to be absent. Every other form must show nothing.
         const url = await packPlayer(captured.artifactPath, `nav-${id}.html`, [
-          navigationPanel(id),
+          navigationPanel(leak, id),
         ]);
-        const since = await quietMark();
         const { page, done } = await openPlayerPage(url);
         try {
+          await page.evaluate((text) => {
+            window.addEventListener("message", (e) => {
+              if (e.data === text) document.documentElement.dataset.navAttempt = "seen";
+            });
+          }, NAV_ATTEMPT);
           await approvePanels(page, 1);
           await page.waitForSelector(`.panel-tab[data-panel-id="nav-${id}"]`, {
             state: "attached",
             timeout: 20_000,
           });
+          // The window below starts once the panel's script got to its attempt.
+          await page.waitForSelector("html[data-nav-attempt]", {
+            state: "attached",
+            timeout: 30_000,
+          });
           if (HOST_NAME_LEAK_FORMS.has(id)) {
-            await leakedWithin(NAV_SETTLE_MS, since);
+            await leakWindow(leak, NAV_SETTLE_MS);
             // A second connection for the same attempt would follow the first
             // closely, so let the server go quiet before counting.
-            await quietMark(500);
-            const events = leak.log.slice(since);
+            await goneQuiet(leak, 500);
+            const events = leak.log;
             expect(
-              describeLeaks(since).filter((_, i) => events[i]?.kind !== "http-connection"),
+              describeLeaks(leak).filter((_, i) => events[i]?.kind !== "http-connection"),
               "events other than a connection on the leak server (a request, a TCP or UDP event)",
             ).toEqual([]);
             expect(
               events.length,
-              `connections for one navigation attempt:\n${describeLeaks(since).join("\n")}`,
+              `connections for one navigation attempt:\n${describeLeaks(leak).join("\n")}`,
             ).toBeLessThanOrEqual(1);
             console.log(
               `navigation form ${id}: ${events.length} connection(s) to the host, no request (documented limit)`,
             );
           } else {
-            await expectNoLeak(since, NAV_SETTLE_MS);
+            await expectNoLeak(leak, NAV_SETTLE_MS);
           }
           // The player page itself did not move.
           expect(page.url()).toBe(url);
@@ -2478,12 +2512,12 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         } finally {
           await done();
         }
-      },
+      }),
       KEYSTONE_TIMEOUT,
     );
   }
 
-  it(
+  it.concurrent(
     "gives a panel no nonce to copy onto a script it injects, and refuses the script",
     async () => {
       const url = await packPlayer(captured.artifactPath, "inject-panel.html", [injectPanel()]);
@@ -2504,9 +2538,9 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "reports what a markup preconnect does, as a documented limit and not a guarantee",
-    async () => {
+    leakCase(async (leak) => {
       // Not an assertion that the hint is blocked. In Chromium the string sink
       // throws under Trusted Types, so nothing is inserted. An engine that does
       // not enforce them relies on the runtime's own sink guards, and on a link
@@ -2514,7 +2548,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       // beats. The threat model lists this as a limit that the consent step
       // covers. The case keeps the element guard asserted and records the rest.
       const url = await packPlayer(captured.artifactPath, "preconnect-panel.html", [
-        preconnectPanel(),
+        preconnectPanel(leak),
       ]);
       const { page, done } = await openPlayerPage(url);
       try {
@@ -2526,15 +2560,14 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "refuses a blocked element however it is spelled, including inside a template or a shadow root",
-    async () => {
+    leakCase(async (leak) => {
       const url = await packPlayer(captured.artifactPath, "guards-panel.html", [guardsPanel()]);
-      const since = await quietMark();
       const { page, done } = await openPlayerPage(url);
       try {
         await approvePanels(page, 1);
@@ -2561,15 +2594,15 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         // RTCPeerConnection, and the one in this realm is gone.
         expect(outcome.realms).toBe("0");
         expect(outcome.rtc).toBe("blocked");
-        await expectNoLeak(since);
+        await expectNoLeak(leak);
       } finally {
         await done();
       }
-    },
+    }),
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "refuses a malformed manifest dropped on the player, and adds a good one as a tab",
     async () => {
       const good = await loadPanelDirectory(join(PANELS_DIR, "response-times"));

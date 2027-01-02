@@ -666,13 +666,23 @@ extension StatusModelCheck {
             check(false, "lists IO: prepare removeBan")
             return
         }
+        // The refused Mail ban above stays in the keychain mirror until the next save that
+        // succeeds, so both bans are mirrored here.
+        let keychainBeforeUnban = kc.read()
+        let fileBeforeUnban = readCapabilityFile(path: daemonSettingsPath(home: basePath), home: basePath)
+        check(
+            keychainBeforeUnban.mirroredPermaban == ["com.example.Bank", "com.example.Mail"],
+            "lists IO: refused ban stays mirrored next to the saved one")
+        var unbanNoProofSends = 0
         let unbanNoProof = performDesktopListsWrite(
             prepUnban, authProof: nil, facts: fakeFacts, strings: .englishFallback,
             keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
-            sendLiveLists: { _ in true })
+            sendLiveLists: { _ in unbanNoProofSends += 1; return true })
         check(
             unbanNoProof == .refused("Verification is required before saving this change.")
-                && kc.read().mirroredPermaban == ["com.example.Bank"],
+                && kc.read() == keychainBeforeUnban
+                && readCapabilityFile(path: daemonSettingsPath(home: basePath), home: basePath) == fileBeforeUnban
+                && unbanNoProofSends == 0,
             "lists IO: removeBan without OwnerAuthProof fails closed")
         let outcome3 = performDesktopListsWrite(
             prepUnban, authProof: mintProof(prepUnban), facts: fakeFacts, strings: .englishFallback,
