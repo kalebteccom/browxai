@@ -349,6 +349,16 @@ gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
           // Input of the earlier tests came from another helper, so it reads as a person's.
           await new Promise((done) => setTimeout(done, 1_500));
 
+          // An earlier test left the focus in the password field, where chords are refused.
+          const snap = await server.handlers.snapshot!({ session });
+          const tree = String((snap.content[0] as { text?: string }).text ?? "");
+          const noteRef = /textbox "Note Input"[^\n]*\[ref=(e\d+)]/.exec(tree)?.[1];
+          expect(noteRef, tree).toBeTruthy();
+          const focused = parseJson(
+            await server.handlers.press!({ session, ref: noteRef, key: "End" }),
+          );
+          expect(focused, JSON.stringify(focused)).toMatchObject({ ok: true });
+
           const dragged = parseJson(
             await server.handlers.drag!({
               session,
