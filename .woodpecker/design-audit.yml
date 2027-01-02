@@ -26,6 +26,8 @@ steps:
       COREPACK_HOME: /corepack
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
+      # The cache is shared by every branch: an install must not delete the browsers another Playwright version is using.
+      PLAYWRIGHT_SKIP_BROWSER_GC: "1"
       npm_config_store_dir: /pnpm-store
     commands:
       - corepack enable

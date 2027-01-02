@@ -47,6 +47,7 @@ import { waitFor } from "./fixture.js";
 import * as person from "./support/human-control-person.js";
 import { controlTree, findNode, stillPending, textOf } from "./support/human-control-person.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
+import { useMemoryTmp } from "./support/memory-tmp.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
 const gate = engineGate("chromium");
@@ -82,8 +83,10 @@ let http: Server;
 let base = "";
 let browser: Browser;
 const savedLocale = process.env.LC_ALL;
+let restoreTmp: () => void = () => undefined;
 
 beforeAll(async () => {
+  restoreTmp = useMemoryTmp();
   process.env.LC_ALL = "en_US.UTF-8";
   http = createHttp((req, res) => {
     const route = ROUTES[(req.url ?? "/").split("?")[0]!] ?? ROUTES["/plain"]!;
@@ -98,6 +101,7 @@ beforeAll(async () => {
 }, KEYSTONE_TIMEOUT);
 
 afterAll(async () => {
+  restoreTmp();
   await browser?.close().catch(() => undefined);
   await new Promise<void>((r) => http.close(() => r()));
   if (savedLocale === undefined) delete process.env.LC_ALL;
@@ -225,8 +229,13 @@ async function clearPageStyle(r: Rig): Promise<void> {
   });
 }
 
+// Each case has its own browser context, page and bridge, and most of its time is
+// the control's own delays, so the cases run side by side. Five stay on
+// their own: one sets the process locale, one spies on the shared log, and three
+// must land an input inside the control's 600 ms arming delay across several
+// calls. The overlapped cases that need an unrested pointer do it in one click.
 describeChromium("in-page await_human control (real Chromium)", () => {
-  it(
+  it.concurrent(
     "each kind renders and answers through a real click",
     async () => {
       const r = await rig();
@@ -283,7 +292,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "secret input draws no field, the prompt shows no URL query, and Cancel sends abort",
     async () => {
       const r = await rig();
@@ -308,7 +317,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "page JS cannot answer: synthetic events, element.click(), an upgrade, a fake control",
     async () => {
       const r = await rig();
@@ -377,7 +386,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "browser fact: the occlusion-aware observer reports opacity, transform, filter and a pass-through cover as not visible",
     async () => {
       const r = await rig();
@@ -440,7 +449,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "page CSS on the host loses to the control's important rules: no fade, crop, move or flip",
     async () => {
       const r = await rig();
@@ -476,7 +485,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "a page that swaps the buttons on pointerdown gets the aimed answer or none, never the other",
     async () => {
       const r = await rig();
@@ -509,7 +518,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "covers: a pass-through cover, a cover that takes the click, and a modal dialog",
     async () => {
       const r = await rig();
@@ -549,7 +558,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "aiming: a click without the pointer resting on the button, or a double-click, does not count",
     async () => {
       const r = await rig();
@@ -604,7 +613,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "a popup the page opens gets its own control under the same rules",
     async () => {
       const r = await rig();
@@ -661,7 +670,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "shows the session's check phrase, hides for overlapping captures, and goes on detach",
     async () => {
       const r = await rig();
@@ -729,7 +738,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "a page's window capture listener cannot swallow the click on a new document",
     async () => {
       const r = await rig("/stopper");
@@ -748,7 +757,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "survives a full navigation and a pushState route change",
     async () => {
       const r = await rig();
@@ -777,7 +786,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
   );
 
   for (const path of ["/csp", "/tt"]) {
-    it(
+    it.concurrent(
       `renders styled and answers on ${path === "/csp" ? "a strict-CSP" : "a Trusted Types"} page`,
       async () => {
         const r = await rig(path);
@@ -835,7 +844,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "draws nothing when the operator channel is on",
     async () => {
       const operator = {
@@ -868,7 +877,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "the page's window.find() does not see the control's text: no check phrase, no prompt",
     async () => {
       const r = await rig();
@@ -922,7 +931,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "Enter and Escape that belong to a text composition answer nothing",
     async () => {
       const r = await rig();
@@ -959,7 +968,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "during a countdown a refused click stays explained, and Not yet keeps the focus",
     async () => {
       const r = await rig();
@@ -1005,7 +1014,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it(
+  it.concurrent(
     "a registered secret in the prompt or a choice reaches the page as its alias",
     async () => {
       const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });

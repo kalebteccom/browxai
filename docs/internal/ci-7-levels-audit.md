@@ -53,15 +53,15 @@ Note on concurrency: `linux-artifact-dry-run.yml`, `windows-native-tests.yml`, a
 
 ## Keystone Shard Balance Snapshot
 
-Current `test/keystone/shards.json` (4 shards, `defaultSeconds: 4`, `isStale: false`, `checkShardMap: []`) after a rebalance on the median file times of six pipelines:
+Current `test/keystone/shards.json` (4 shards, `defaultSeconds: 4`, `isStale: false`, `checkShardMap: []`) after a rebalance on the file times of three pipelines, each scaled to the same total and averaged:
 
-- **Total keystone test files on disk:** 93
-- **Mapped in `shards.json`:** 93 (0 unmapped, 86 with a measured time)
-- **File counts per shard:** `[22, 24, 24, 23]`
-- **Predicted sums per shard:** `[335.7s, 335.6s, 335.6s, 332.8s]`. The sums went up because files that counted as 4s now have their measured times.
+- **Total keystone test files on disk:** 95
+- **Mapped in `shards.json`:** 95 (0 unmapped, all with a time)
+- **File counts per shard:** `[23, 24, 24, 24]`
+- **Predicted sums per shard:** `[358.6s, 359.2s, 358.7s, 358.9s]`. The three pipelines ran on a busy box, so the sums are not comparable with earlier maps.
 - **Configured shard budget (`test/keystone/duration-budget.ts`):** target 360s, ceiling 600s; file target 90s, file ceiling 180s.
 
-The 7 files without a time need a device, macOS, Windows or a browser the runner lacks.
+A file whose tests all skip on the runner keeps the time it takes to load.
 
 ## Docs Build Gate Verification
 
