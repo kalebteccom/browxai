@@ -41,7 +41,7 @@ public interface IWizardHostBridge
     Task<SetupRecordFileWriteOutcome> WriteRecordUpdateAsync(SetupRecordUpdate update, CancellationToken ct = default);
     Task<bool> SetFinishLaterFlagAsync(bool finishedLater, CancellationToken ct = default);
     void ApplyLanguageSelection(WindowsWizardLanguageChoice choice);
-    Task<bool> StartOrRestartDaemonAsync(CancellationToken ct = default);
+    Task<DaemonStartResult> StartOrRestartDaemonAsync(CancellationToken ct = default);
     Task<StartupApplyResult> ApplyStartupToggleAsync(bool desiredEnabled, nint parentHwnd, CancellationToken ct = default);
     Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default);
     Task<McpClientWriteResult> ApplyMcpClientOperationAsync(
@@ -79,7 +79,7 @@ public sealed class WizardHostBridge : IWizardHostBridge
     private readonly Func<CancellationToken, Task<WindowsStartupState>> _queryStartupState;
     private readonly Func<bool, nint, CancellationToken, Task<StartupApplyResult>> _applyStartupToggle;
     private readonly Func<CancellationToken, Task> _openWindowsStartupSettings;
-    private readonly Func<CancellationToken, Task<bool>> _startDaemon;
+    private readonly Func<CancellationToken, Task<DaemonStartResult>> _startDaemon;
     private readonly Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> _readSettings;
     private readonly Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> _writeSettings;
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
@@ -107,7 +107,7 @@ public sealed class WizardHostBridge : IWizardHostBridge
         Func<CancellationToken, Task<WindowsStartupState>> queryStartupState,
         Func<bool, nint, CancellationToken, Task<StartupApplyResult>> applyStartupToggle,
         Func<CancellationToken, Task> openWindowsStartupSettings,
-        Func<CancellationToken, Task<bool>> startDaemon,
+        Func<CancellationToken, Task<DaemonStartResult>> startDaemon,
         Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> readSettings,
         Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> writeSettings,
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
@@ -241,7 +241,7 @@ public sealed class WizardHostBridge : IWizardHostBridge
         }
     }
 
-    public Task<bool> StartOrRestartDaemonAsync(CancellationToken ct = default) => _startDaemon(ct);
+    public Task<DaemonStartResult> StartOrRestartDaemonAsync(CancellationToken ct = default) => _startDaemon(ct);
 
     public Task<StartupApplyResult> ApplyStartupToggleAsync(
         bool desiredEnabled,

@@ -1363,15 +1363,16 @@ public sealed partial class WizardWindow : Window
         SetBusy(true);
         try
         {
-            var ok = await _bridge.StartOrRestartDaemonAsync();
+            var result = await _bridge.StartOrRestartDaemonAsync();
+            var failureKey = DaemonStartFeedbackModel.FailureKey(result);
             _startingService = false;
-            if (ok)
+            if (failureKey is null)
             {
                 StopServicePolling();
             }
             _session = _session with
             {
-                ServiceFeedback = ok ? null : LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"),
+                ServiceFeedback = failureKey is null ? null : LocalizedAppStrings.Render(_strings, failureKey),
             };
             await ReloadAndRenderAsync(initializeSession: false, preserveFocusKey: "service.start");
         }

@@ -71,6 +71,13 @@ public sealed class ViewStateModelTests
         Assert.Equal(expected, SettingsDraftModel.ShouldStageOnBlur(text, textAtFocus));
 
     [Theory]
+    [InlineData(DaemonStartResult.Started, null)]
+    [InlineData(DaemonStartResult.Cancelled, null)]
+    [InlineData(DaemonStartResult.Failed, "tray.feedback.service-start-failed")]
+    public void Only_A_Failed_Start_Shows_A_Failure(DaemonStartResult result, string? expected) =>
+        Assert.Equal(expected, DaemonStartFeedbackModel.FailureKey(result));
+
+    [Theory]
     [InlineData(DaemonRuntimeStatus.Running, false, true)]
     [InlineData(DaemonRuntimeStatus.Stopped, true, false)]
     [InlineData(DaemonRuntimeStatus.Error, true, false)]

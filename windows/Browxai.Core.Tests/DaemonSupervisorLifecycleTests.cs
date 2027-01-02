@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -82,6 +83,57 @@ public sealed class DaemonSupervisorLifecycleTests
         }
     }
 
+    private sealed class FakeJobProcess(int pid, DesktopHelperJobRole role, string pipeName, List<string> log)
+        : IDesktopHelperJobProcess
+    {
+        public int Pid { get; } = pid;
+        public DesktopHelperJobRole Role { get; } = role;
+        public string PipeName { get; } = pipeName;
+        public bool HasExited { get; set; }
+        public bool Disposed { get; private set; }
+        public bool IgnoresTerminate { get; init; }
+        public Action? Terminated { get; init; }
+
+        public void Terminate()
+        {
+            log.Add($"end {Pid}");
+            HasExited = !IgnoresTerminate;
+            Terminated?.Invoke();
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeHelperScanner : IDesktopHelperJobScanner
+    {
+        private int _scans;
+
+        public FakeJobProcess[] Members { get; set; } = [];
+        public int Scans => Volatile.Read(ref _scans);
+
+        public IReadOnlyList<IDesktopHelperJobProcess> Scan(
+            JobObjectHandle? job,
+            int daemonPid,
+            ulong? daemonStartTime100ns,
+            IReadOnlySet<int> heldPids)
+        {
+            Interlocked.Increment(ref _scans);
+            return Members.Where(m => !m.HasExited && !heldPids.Contains(m.Pid)).ToList();
+        }
+    }
+
+    private static async Task WithRunningDaemonAsync(
+        FakeHelperScanner scanner,
+        Func<DaemonSupervisor, FakeLauncher, Task> body) =>
+        await WithSupervisorAsync(
+            new GatedSealRunner(Task.CompletedTask),
+            async (supervisor, launcher) =>
+            {
+                Assert.True((await supervisor.StartDaemonAsync()).Ok);
+                await body(supervisor, launcher);
+            },
+            helperScanner: scanner);
+
     private sealed class SamePathResolver : IWindowsPathResolver
     {
         public PathResolutionResult ResolveFinalCanonicalPath(string rawPath) =>
@@ -95,7 +147,8 @@ public sealed class DaemonSupervisorLifecycleTests
         IHelperSealProcessRunner sealRunner,
         Func<DaemonSupervisor, FakeLauncher, Task> body,
         Action<FakeLauncher>? onEffectiveWrite = null,
-        Dictionary<string, string>? inherited = null)
+        Dictionary<string, string>? inherited = null,
+        IDesktopHelperJobScanner? helperScanner = null)
     {
         var root = Path.Combine(GoldenFixtures.GetCanonicalTempPath(), $"browxai-lifecycle-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -119,7 +172,8 @@ public sealed class DaemonSupervisorLifecycleTests
                 pathResolver: new SamePathResolver(),
                 getUserSid: () => SampleSid,
                 writePrivateFile: (_, _, _) => onEffectiveWrite?.Invoke(launcher),
-                readSettingsFile: (_, _) => (DaemonSettingsState.Absent, null));
+                readSettingsFile: (_, _) => (DaemonSettingsState.Absent, null),
+                helperScanner: helperScanner);
             await body(supervisor, launcher);
         }
         finally
@@ -162,6 +216,7 @@ public sealed class DaemonSupervisorLifecycleTests
             var outcome = await start.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(outcome.Ok);
             Assert.Equal(DaemonSupervisor.StartCancelledCode, outcome.ErrorCode);
+            Assert.Equal(DaemonStartResult.Cancelled, outcome.Result);
             Assert.Empty(launcher.Launched);
             Assert.Equal(DaemonRuntimeStatus.Stopped, supervisor.DaemonState.Status);
 
@@ -197,6 +252,7 @@ public sealed class DaemonSupervisorLifecycleTests
 
                 Assert.False(outcome.Ok);
                 Assert.Equal("daemon-exited-3", outcome.ErrorCode);
+                Assert.Equal(DaemonStartResult.Failed, outcome.Result);
                 Assert.Equal(DaemonRuntimeStatus.Error, outcome.RuntimeState.Status);
                 Assert.Equal(DaemonRuntimeStatus.Error, supervisor.DaemonState.Status);
             },
@@ -232,6 +288,186 @@ public sealed class DaemonSupervisorLifecycleTests
             var outcome = supervisor.StopDesktopHelper();
             Assert.False(outcome.Stopped);
             Assert.Equal(DaemonSupervisor.DesktopHelperNotAttachedCode, outcome.ReasonCode);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task HelperStateIsRunningUntilTheLastHelperLeaves()
+    {
+        List<string> log = [];
+        var first = new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", log);
+        var second = new FakeJobProcess(11, DesktopHelperJobRole.DesktopHelper, "pipe-b", log);
+        var scanner = new FakeHelperScanner();
+        await WithRunningDaemonAsync(scanner, (supervisor, _) =>
+        {
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
+
+            scanner.Members = [first, second];
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperStatus.Running, supervisor.HelperState.Status);
+            Assert.Null(supervisor.HelperState.Version);
+
+            first.HasExited = true;
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperStatus.Running, supervisor.HelperState.Status);
+            Assert.True(first.Disposed);
+
+            second.HasExited = true;
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperRuntimeState.Off, supervisor.HelperState);
+            Assert.True(second.Disposed);
+            Assert.Empty(log);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task RelayAloneIsNotADesktopHelper()
+    {
+        List<string> log = [];
+        var relay = new FakeJobProcess(20, DesktopHelperJobRole.PipeRelay, "operator-pipe", log);
+        var scanner = new FakeHelperScanner { Members = [relay] };
+        await WithRunningDaemonAsync(scanner, (supervisor, _) =>
+        {
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
+            Assert.True(relay.Disposed);
+
+            var outcome = supervisor.StopDesktopHelper();
+            Assert.False(outcome.Stopped);
+            Assert.Equal(DaemonSupervisor.DesktopHelperNotAttachedCode, outcome.ReasonCode);
+            Assert.Empty(log);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task StopEndsEachRelayFirstAndThenTheHelpersThatStay()
+    {
+        List<string> log = [];
+        var leaves = new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", log);
+        var stays = new FakeJobProcess(11, DesktopHelperJobRole.DesktopHelper, "pipe-b", log);
+        var operatorRelay = new FakeJobProcess(22, DesktopHelperJobRole.PipeRelay, "operator-pipe", log);
+        // No poll has run yet, so the stop has to find every process itself.
+        var scanner = new FakeHelperScanner
+        {
+            Members =
+            [
+                leaves,
+                stays,
+                new FakeJobProcess(20, DesktopHelperJobRole.PipeRelay, "PIPE-A", log)
+                {
+                    Terminated = () => leaves.HasExited = true,
+                },
+                new FakeJobProcess(21, DesktopHelperJobRole.PipeRelay, "pipe-b", log),
+                operatorRelay,
+            ],
+        };
+        await WithRunningDaemonAsync(scanner, (supervisor, _) =>
+        {
+            var outcome = supervisor.StopDesktopHelper();
+
+            Assert.True(outcome.Stopped);
+            Assert.Equal(DaemonSupervisor.DesktopStoppedByOperatorCode, outcome.ReasonCode);
+            Assert.Equal(DesktopHelperStatus.Off, outcome.HelperState.Status);
+            Assert.Equal("end 20, end 21, end 11", string.Join(", ", log));
+            Assert.False(operatorRelay.HasExited);
+            Assert.True(operatorRelay.Disposed);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task HelperThatDoesNotEndStaysRunningAfterStop()
+    {
+        var scanner = new FakeHelperScanner
+        {
+            Members = [new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", []) { IgnoresTerminate = true }],
+        };
+        await WithRunningDaemonAsync(scanner, (supervisor, _) =>
+        {
+            var outcome = supervisor.StopDesktopHelper();
+            Assert.False(outcome.Stopped);
+            Assert.Equal(DaemonSupervisor.DesktopHelperStopFailedCode, outcome.ReasonCode);
+            Assert.Equal(DesktopHelperStatus.Running, outcome.HelperState.Status);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HelperWatchStopsWithTheDaemon(bool daemonExitsByItself)
+    {
+        var helper = new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", []);
+        var scanner = new FakeHelperScanner { Members = [helper] };
+        await WithRunningDaemonAsync(scanner, async (supervisor, launcher) =>
+        {
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(DesktopHelperStatus.Running, supervisor.HelperState.Status);
+
+            if (daemonExitsByItself)
+            {
+                launcher.Launched[^1].Exit(1);
+            }
+            else
+            {
+                await supervisor.StopDaemonAsync();
+            }
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
+            Assert.True(helper.Disposed);
+
+            var scans = scanner.Scans;
+            supervisor.PollDesktopHelpers();
+            Assert.Equal(scans, scanner.Scans);
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
+        });
+    }
+
+    [Fact]
+    public async Task HelperWatchPollsOnItsOwnAndIsSilentAfterDispose()
+    {
+        var scanner = new FakeHelperScanner
+        {
+            Members = [new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", [])],
+        };
+        await WithRunningDaemonAsync(scanner, async (supervisor, _) =>
+        {
+            var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var changes = 0;
+            supervisor.HelperStateChanged += state =>
+            {
+                Interlocked.Increment(ref changes);
+                if (state.Status == DesktopHelperStatus.Running)
+                {
+                    running.TrySetResult();
+                }
+            };
+            await running.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            await supervisor.DisposeAsync();
+            var changesAtDispose = Volatile.Read(ref changes);
+            var scansAtDispose = scanner.Scans;
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            Assert.Equal(changesAtDispose, Volatile.Read(ref changes));
+            Assert.Equal(scansAtDispose, scanner.Scans);
+        });
+    }
+
+    [Fact]
+    public async Task AttachedHelperThatIsKilledReadsAsOff()
+    {
+        await WithSupervisorAsync(new GatedSealRunner(Task.CompletedTask), (supervisor, _) =>
+        {
+            var helper = new FakeProcess();
+            supervisor.AttachDesktopHelperProcess(helper, string.Empty);
+            Assert.Equal(DesktopHelperStatus.Running, supervisor.HelperState.Status);
+            Assert.Null(supervisor.HelperState.Version);
+
+            helper.Exit(1);
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
             return Task.CompletedTask;
         });
     }

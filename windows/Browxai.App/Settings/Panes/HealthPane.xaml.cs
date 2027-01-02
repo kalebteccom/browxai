@@ -237,13 +237,14 @@ public sealed partial class HealthPane : UserControl
         SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
-            var ok = await _bridge.StartDaemonAsync();
+            var result = await _bridge.StartDaemonAsync();
+            var failureKey = DaemonStartFeedbackModel.FailureKey(result);
+            // A cancelled start leaves no message. The reload below shows the state the service has now.
+            var messageKey = result == DaemonStartResult.Started ? "tray.status.running" : failureKey;
             SettingsPaneHelpers.SetFeedback(
                 FeedbackText,
-                ok
-                    ? LocalizedAppStrings.Render(_strings, "tray.status.running")
-                    : LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"),
-                isWarningOrError: !ok);
+                messageKey is null ? null : LocalizedAppStrings.Render(_strings, messageKey),
+                isWarningOrError: failureKey is not null);
             ReloadRequested?.Invoke();
         }
         catch (Exception)

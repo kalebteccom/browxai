@@ -55,6 +55,24 @@ public static class SettingsDraftModel
         textAtFocus is null || !string.Equals(text, textAtFocus, System.StringComparison.Ordinal);
 }
 
+/// <summary>How a request to start the background service ended.</summary>
+public enum DaemonStartResult
+{
+    Started,
+
+    /// <summary>A stop was requested while the service was starting.</summary>
+    Cancelled,
+    Failed,
+}
+
+/// <summary>Messages shown after a request to start the background service.</summary>
+public static class DaemonStartFeedbackModel
+{
+    /// <summary>String key for a start that failed, or null when there is no failure to show.</summary>
+    public static string? FailureKey(DaemonStartResult result) =>
+        result == DaemonStartResult.Failed ? "tray.feedback.service-start-failed" : null;
+}
+
 /// <summary>What the Health pane shows beside the findings list.</summary>
 public static class HealthPaneModel
 {

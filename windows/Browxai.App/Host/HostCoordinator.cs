@@ -536,7 +536,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 break;
 
             case TrayActionKind.StopDesktopHelper:
-                StopDesktopHelperAction();
+                await StopDesktopHelperActionAsync().ConfigureAwait(false);
                 break;
 
             case TrayActionKind.EnableStartup:
@@ -565,11 +565,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
     }
 
-    private async Task<bool> StartDaemonActionAsync()
+    private async Task<DaemonStartResult> StartDaemonActionAsync()
     {
         if (_supervisor is not { } supervisor)
         {
-            return false;
+            return DaemonStartResult.Failed;
         }
         EnqueueUi(() =>
         {
@@ -600,14 +600,13 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 _feedback = null;
                 _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
             }
-            else if (outcome.ErrorCode != DaemonSupervisor.StartCancelledCode)
+            else if (DaemonStartFeedbackModel.FailureKey(outcome.Result) is { } failureKey)
             {
-                _feedback = new TrayActionFeedback(
-                    LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"));
+                _feedback = new TrayActionFeedback(LocalizedAppStrings.Render(_strings, failureKey));
             }
             RefreshTrayUi();
         });
-        return outcome.Ok;
+        return outcome.Result;
     }
 
     private async Task StopDaemonActionAsync()
@@ -644,20 +643,34 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         });
     }
 
-    private void StopDesktopHelperAction()
+    private async Task StopDesktopHelperActionAsync()
     {
-        if (_supervisor is null)
+        if (_supervisor is not { } supervisor)
         {
             return;
         }
-        var outcome = _supervisor.StopDesktopHelper();
         EnqueueUi(() =>
         {
-            _helperState = outcome.HelperState;
+            _pendingAction = TrayPendingAction.StopDesktopHelper;
+            _feedback = null;
+            RefreshTrayUi();
+        });
+
+        // Waits for the helpers to exit, so it runs off the UI thread.
+        var outcome = await ClearPendingOnFaultAsync(Task.Run(() => supervisor.StopDesktopHelper())).ConfigureAwait(false);
+        EnqueueUi(() =>
+        {
+            if (_pendingAction == TrayPendingAction.StopDesktopHelper)
+            {
+                _pendingAction = null;
+            }
+            _helperState = supervisor.HelperState;
             _feedback = outcome.Stopped
                 ? new TrayActionFeedback(
                     LocalizedAppStrings.Render(_strings, "tray.feedback.helper-stopped"))
-                : null;
+                : outcome.HelperState.IsStoppable
+                    ? new TrayActionFeedback(SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"))
+                    : null;
             RefreshTrayUi();
         });
     }
