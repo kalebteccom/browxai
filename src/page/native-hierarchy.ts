@@ -350,7 +350,10 @@ export function nativeElementKey(recipe: NativeRefRecipe): string {
   return elementKey({
     role: recipe.role,
     name: recipe.name,
-    path: recipe.testId ? "" : pathInGeneration(recipe.path, recipe.sharedName),
+    // A field without a name has only its place, which another field can take.
+    path: recipe.testId
+      ? ""
+      : pathInGeneration(recipe.path, recipe.name ? recipe.sharedName : recipe.textFields),
     testId: recipe.testId,
     frameId: recipe.frameId,
   });

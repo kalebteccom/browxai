@@ -203,8 +203,9 @@ export class NativeElementSubstrate implements ElementSubstrate {
       "stale-element",
       `${describe(query)} matched no element on the current screen`,
       query.kind === "ref"
-        ? "The ref is registered and the screen no longer holds it — the app navigated, or the " +
-            "element was removed. Re-run `snapshot` to see the current screen."
+        ? "The ref is registered and nothing on the screen fits it any more: the app navigated, " +
+            "the element was removed, or text fields came or went around one without a testID. " +
+            "Re-run `snapshot` to see the current screen."
         : "Nothing on the current screen matches. Run `snapshot` to see what is there, or " +
             "`find` to search by label.",
       query.kind === "ref" ? query.ref : undefined,

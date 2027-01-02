@@ -158,6 +158,9 @@ describe("matchIosRef", () => {
     expect(track([field("Name", "Ann")])([field("Name", "Bob")])).toHaveLength(1);
     expect(track([field(undefined, "Ann")])([field(undefined, "Bob")])).toHaveLength(1);
     expect(track([field("Name", "Ann")])([field("Phone", "1")])).toEqual([]);
+    const unnamed = [1, 2, 3].map(() => field(undefined, ""));
+    expect(track(unnamed, 1)(unnamed)).toHaveLength(1);
+    expect(track(unnamed, 1)(unnamed.slice(1))).toEqual([]);
   });
 
   it("gives the element shown with the ref for a read of a listed one", () => {

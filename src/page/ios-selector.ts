@@ -69,8 +69,9 @@ export function matchIosRef(
   if (!recipe) return undefined;
   const found = resolveRecipe(tree, recipe);
   if (recipe.cut) return nodesOf(found);
-  // Another label under the same identifier can be another row of a list. A field can be called by its text on Android. Here the text is the value, so a
-  // field with another label at the same place is another field.
+  // Another label under the same identifier can be another row of a list. Without an
+  // identifier, Android lets a retyped field through under its new name. Here the text
+  // is the value, so a field with another label at the same place is another field.
   const nameOf = (name: string | undefined): string => (name ?? "").trim();
   return nodesOf(found.filter((m) => nameOf(m.node.name) === nameOf(recipe.name)));
 }

@@ -88,6 +88,12 @@ describe("locale (CDP-only mid-session)", () => {
     expect(popup.evaluate).toHaveBeenCalledTimes(1);
   });
 
+  it("applyLocaleToPopup patches the navigator while the CDP session does not answer", async () => {
+    const popup = fakePage();
+    void applyLocaleToPopup(asPage(popup), new Promise(() => undefined), "fr-FR");
+    await vi.waitFor(() => expect(popup.evaluate).toHaveBeenCalledTimes(1));
+  });
+
   it("applyLocaleNavigator deduplicates identical init scripts and disposes prior on change", async () => {
     const disposers: Array<ReturnType<typeof vi.fn>> = [];
     const ctx = fakeContext();

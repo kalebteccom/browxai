@@ -281,6 +281,26 @@ describe("resolveRecipe on a text field named by its text", () => {
     expect(resolveRecipe(plainRows(refs, ["Ann", "New", ""], edit), recipe)).toEqual([]);
   });
 
+  const androidFields = (refs: RefRegistry, count: number) =>
+    plainRows(refs, Array<string>(count).fill(""), edit);
+  const desktopFields = (refs: RefRegistry, count: number) => {
+    const children = Array.from({ length: count }, () => node({ role: "AXTextField", label: "" }));
+    return composeDesktopTree("macos", node({ role: "AXWindow", children }), refs);
+  };
+
+  it.each([
+    ["android", androidFields, 3, 2],
+    ["android", androidFields, 2, 3],
+    ["desktop", desktopFields, 3, 2],
+    ["desktop", desktopFields, 2, 3],
+  ])("drops the ref of a field without a name on %s (%#)", (_engine, compose, before, now) => {
+    const refs = new RefRegistry();
+    const first = compose(refs, before);
+    const ref = [...first.recipes].filter(([, r]) => r.role === "textbox")[1]![0];
+    expect(resolveRef(refs, compose(refs, before), ref)).toHaveLength(1);
+    expect(resolveRef(refs, compose(refs, now), ref)).toEqual([]);
+  });
+
   it("counts a field the pruned tree leaves out", () => {
     const refs = new RefRegistry();
     const field = (attrs: string): string => `<node class="${edit}" package="com.demo" ${attrs} />`;

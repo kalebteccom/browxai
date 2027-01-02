@@ -182,10 +182,13 @@ export async function applyLocaleToPopup(
   cdp: Promise<CDPSession>,
   locale: string | undefined,
 ): Promise<void> {
-  await cdp
-    .then((s) => (locale === undefined ? clearLocaleCdp(s) : applyLocaleCdp(s, locale)))
-    .catch(() => undefined);
-  await applyLocaleNavigator(page, page, locale ?? "");
+  // Side by side: a CDP session that does not answer leaves the navigator half to work.
+  await Promise.all([
+    cdp
+      .then((s) => (locale === undefined ? clearLocaleCdp(s) : applyLocaleCdp(s, locale)))
+      .catch(() => undefined),
+    applyLocaleNavigator(page, page, locale ?? ""),
+  ]);
 }
 
 // ---------------- timezone (CDP-only mid-session) ----------------
