@@ -325,7 +325,7 @@ describe("classifyFiles", () => {
     }
   });
 
-  it("classifies macOS app Swift sources and plist templates into no bucket", () => {
+  it("classifies macOS app Swift sources and plist templates into macos-sources only", () => {
     const macosSamples = [
       "macos/launcher/main.swift",
       "macos/launcher/status-popover.swift",
@@ -347,7 +347,9 @@ describe("classifyFiles", () => {
       expect(res.websiteLayout, file).toBe(false);
       expect(res.githubWorkflows, file).toBe(false);
       expect(res.docsOnly, file).toBe(false);
-      expect(res.buckets, file).toEqual([]);
+      expect(res.macosApp, file).toBe(true);
+      expect(res.buckets, file).toEqual(["macos-sources"]);
+      expect(needsAnyBucket(res, ["code", "macos-sources"]), file).toBe(true);
       expect(
         needsAnyBucket(res, [
           "code",
@@ -367,7 +369,7 @@ describe("classifyFiles", () => {
     expect(res.failOpen).toBe(false);
     expect(res.code).toBe(true);
     expect(res.desktop).toBe(false);
-    expect(res.buckets).toEqual(["code"]);
+    expect(res.buckets).toEqual(["code", "macos-sources"]);
     expect(needsAnyBucket(res, ["code"])).toBe(true);
   });
 
@@ -617,7 +619,7 @@ describe("runCli", () => {
     expect(runCli([]).code).toBe(2);
   });
 
-  it("returns exit 1 for every bucket on a Swift-only change", () => {
+  it("runs only macos-sources on a Swift-only change", () => {
     const runGit = makeStubGit(["macos/launcher/status-mcp-config.swift"]);
     for (const bucket of [
       "code",
@@ -630,8 +632,9 @@ describe("runCli", () => {
       const check = runCli(["needs", bucket], { runGit });
       expect(check.code, bucket).toBe(1);
       expect(check.stdout, bucket).toContain(`ci-affected: skip ${bucket} (scoped`);
-      expect(check.stdout, bucket).toContain("buckets=[none]");
+      expect(check.stdout, bucket).toContain("buckets=[macos-sources]");
     }
+    expect(runCli(["needs", "code", "macos-sources"], { runGit }).code).toBe(0);
   });
 
   it("gates code off and desktop/desktop-deps/desktop-rust on for helpers/desktop/Cargo.lock alone", () => {

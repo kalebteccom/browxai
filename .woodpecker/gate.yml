@@ -117,7 +117,7 @@ steps:
       - 'git log -1 --format=%s | grep -Eq "\(#[0-9]+\)$" || { echo "main-check: the head commit is not a PR squash merge, nothing proves it was gated" >&2; exit 1; }'
       - 'echo "main-check ok: tree gated before the merge, no rebuild"'
 
-  # secret-scan: trufflehog 3.99.3. Only this step and zizmor mount the tools cache; no secret is used. SECURITY: the release asset is cached on the host, its sha256 is checked on every run and the binary is unpacked fresh from the verified file; a mismatch fails the step.
+  # secret-scan: trufflehog 3.99.3. Only this step, zizmor and the unit steps (tests.yml) mount the tools cache; no secret is used. SECURITY: the release asset is cached on the host, its sha256 is checked on every run and the binary is unpacked fresh from the verified file; a mismatch fails the step.
   - name: secret-scan
     image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
     # Runs after check-affected (not before it) so path classification is never blocked on trufflehog, while avoiding concurrent .git mutations.
