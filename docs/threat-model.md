@@ -1332,7 +1332,7 @@ check, so client entries that name the launcher follow updates with no edit.
   signature on a version's provenance but compares its source to nothing, so a
   version built in another repository with provenance of its own would pass it. The
   runtime also reads the version's SLSA provenance (`dist.attestations.url`, served
-  by the same registry as its tarball) and requires one `https://slsa.dev/provenance/v1`
+  over HTTPS by the same registry as its tarball) and requires one `https://slsa.dev/provenance/v1`
   statement whose subject is `pkg:npm/browxai@<version>` with the tarball's sha512,
   whose `buildDefinition.externalParameters.workflow` has `repository`
   `https://github.com/kalebteccom/browxai`, `path` `.github/workflows/release.yml` and

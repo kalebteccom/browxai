@@ -180,7 +180,7 @@ BROWX_CAPABILITIES=read,navigation,action,human,eval,canvas
 plugins_list()
 // → { "ok": true, "apiVersion": "1.0.0",
 //     "plugins": [{ "name": "@browxai/plugin-tldraw", "namespace": "tldraw",
-//       "version": "0.1.2", "trust": "kalebtec",
+//       "version": "0.1.3", "trust": "kalebtec",
 //       "capabilities": ["eval", "canvas"], "dependsOn": [],
 //       "status": "loaded",
 //       "tools": ["tldraw.get_selected_shapes", "tldraw.get_viewport",

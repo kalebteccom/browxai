@@ -469,7 +469,7 @@ check_home_ownership() {
   if [ ! -d "$HOME_DIR" ]; then
     return 1
   fi
-  _cho_real=$(cd -P -- "$HOME_DIR" 2>/dev/null && pwd -P || true)
+  _cho_real=$({ cd -P -- "$HOME_DIR" 2>/dev/null && pwd -P; } || true)
   if [ -z "$_cho_real" ]; then
     return 1
   fi
@@ -1388,14 +1388,14 @@ probe_one_entry() {
             fi
             _pe_real_t="$_pe_cmd_target"
             if [ "$_pe_cmd_texists" -eq 1 ]; then
-              _pe_tdir=$(cd -P -- "$(dirname "$_pe_cmd_target")" 2>/dev/null && pwd -P || true)
+              _pe_tdir=$({ cd -P -- "$(dirname "$_pe_cmd_target")" 2>/dev/null && pwd -P; } || true)
               if [ -n "$_pe_tdir" ]; then
                 _pe_real_t="${_pe_tdir}/$(basename "$_pe_cmd_target")"
               fi
             fi
             _pe_real_inst="$INSTALL_BIN"
             if [ -e "$INSTALL_BIN" ]; then
-              _pe_idir=$(cd -P -- "$(dirname "$INSTALL_BIN")" 2>/dev/null && pwd -P || true)
+              _pe_idir=$({ cd -P -- "$(dirname "$INSTALL_BIN")" 2>/dev/null && pwd -P; } || true)
               if [ -n "$_pe_idir" ]; then
                 _pe_real_inst="${_pe_idir}/$(basename "$INSTALL_BIN")"
               fi
@@ -1427,7 +1427,7 @@ probe_and_decide_link() {
   _pad_home_real=$(cd -P -- "$HOME_DIR" 2>/dev/null && pwd -P || printf '%s' "$HOME_DIR")
   _pad_ws=""
   if [ -n "${BROWX_WORKSPACE:-}" ] && [ -d "${BROWX_WORKSPACE}" ]; then
-    _pad_ws=$(cd -P -- "$BROWX_WORKSPACE" 2>/dev/null && pwd -P || true)
+    _pad_ws=$({ cd -P -- "$BROWX_WORKSPACE" 2>/dev/null && pwd -P; } || true)
   fi
 
   _pad_records=""
@@ -1503,7 +1503,7 @@ verify_dir_owned_and_safe() {
   if [ ! -d "$_vdo_dir" ]; then
     return 1
   fi
-  _vdo_real=$(cd -P -- "$_vdo_dir" 2>/dev/null && pwd -P || true)
+  _vdo_real=$({ cd -P -- "$_vdo_dir" 2>/dev/null && pwd -P; } || true)
   if [ -z "$_vdo_real" ]; then
     return 1
   fi
