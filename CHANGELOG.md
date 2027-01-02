@@ -8,7 +8,61 @@ surface" covers.
 
 ## Unreleased
 
-**Upgrading on Windows.** `BROWX_AT_REST_KEY_FILE` and `BROWX_AT_REST_OLD_KEY_FILES` entries must be readable only by your account, Administrators and SYSTEM. The `icacls` command is in the [threat model](docs/threat-model.md), under "Saved logins can be encrypted at rest".
+### Changed
+
+- Native refs without a testID: a ref is stale when its control was renamed, and when an element with the same role and name came or went. It refuses while several elements share its role and name. An `ios-app` ref to an element with a label of its own now follows it to a new place. Take a new `snapshot`. Not tried on a simulator or a phone.
+- On `android-app` and desktop engines a ref to a text field whose text changed is stale once the number of text fields changed too. On all native engines this also holds for a text field without a name or testID.
+- Desktop refs whose identifier several elements share are told apart by role, name and position, and refuse with `stale-element` when that no longer fits.
+- `grant_permissions` without an `origin` covers the origin of the current page, as documented, and a new grant for an origin replaces the earlier one.
+- `canvas_capture` returns `no-canvas` when the given `ref` or `selector` names no canvas.
+- On an attached session `set_locale` and `seed_random` cover the session's own tab and the popups it opened, before or after the call. Other tabs keep their own values.
+- `device_boot` starts the emulator on a port it picks from 5554 to 5584, and refuses with `native-boot-failed` when none is free. Calls that run at once in one server each return their own emulator. Not tried on a device.
+- Windows app: a machine without a TPM can use the DPAPI fallback also when its crypto provider only reports that the device is not ready. TPM Base Services has to confirm that there is no TPM, and a settings seal made with a TPM stays refused. Not tried on such a machine.
+- The descriptions of `set_locale` and `sw_intercept_fetch` say what each one covers: `set_locale` leaves `Accept-Language` as it is, and `sw_intercept_fetch` answers requests the page makes that no service worker answers.
+- Desktop `select` refuses more than one value.
+- `linux-app`: password fields of Qt and GTK 4 apps show as `<secure>` and refuse `fill` and typing. On X11 a click where another app's popup covers the target refuses, `scroll` sends one wheel notch per 120 px, and letters refuse while Caps Lock is on.
+- `windows-app`: a chord whose character the keyboard layout can't give without another modifier refuses with `desktop-key-invalid` and names the modifier.
+- Pipe and socket peers on Windows may hold a filtered token when browxai's own token is filtered too, as on an administrator account under UAC. Tokens with restricting SIDs are refused.
+- Codex and JSON client entries: `doctor --fix` keeps every other setting of the `browxai` entry.
+- The Browxai Windows app's logon task has no time limit. Turn Start at logon off and on once to update an existing task.
+
+### Fixed
+
+- `text_search` finds plain text, such as the words of a paragraph, on Chromium. Before, it dropped a match whose text had no accessible element of its own as not visible.
+- `browxai serve` converts the input schema of each tool once. Before, every `tools/list` converted all of them again, and the daemon answered no other call meanwhile.
+- Windows app: the tray shows when a desktop helper that the service started is running, with its Stop control. Stop ends all of them, and each one can first release a mouse button it holds. A desktop session opened later starts a helper again. Stopping the service ends its helpers the same way. Not tried on Windows.
+- Windows app: a service start that was cancelled no longer shows as a failure in the setup wizard and Health.
+- Windows app: when writing the settings seal fails part way, the earlier seal stays readable.
+- `linux-app` and `windows-app`: the desktop helper releases the mouse buttons it holds when its connection ends. On Windows it keeps track of more than one held button.
+- `macos-app`: a mouse button the helper holds is released in place when its `up` is refused. Not tried on a live Mac.
+- Desktop engines on Linux and Windows leave the helper's own input out of the human pause, so `drag`, chord sequences and click-then-type work with the pause on. `mouse_up` reaches the helper for a button the session holds. When a check refuses that release, the Linux and Windows helpers let the button go where the pointer is.
+- `linux-app` on Wayland waits for the desktop portal's consent dialog, and the answer to it does not count as use of the desktop. A refusal part way through typing says how much was typed.
+- `windows-app` works in physical pixels at any display scale, sends the character `press` names in its case, and returns the root with `truncated` for a slow window.
+- `find` on native engines returns hints that work as selectors, also for names with quotes or line breaks, and gives each of several equal elements its own box.
+- Desktop key chords accept `Control++` and `" "`.
+- `device_boot` fails at once when the emulator process fails. Multi-line typing on an Android phone checks the foreground app before each line. `grant_permissions` with `reset` covers only what the current app was granted.
+- `desktop_app_launch` uses the live allow and block lists.
+- CSS coverage names its style sheets on a page that was already loaded and on later runs. `perf_audit` reports layout thrashing and late fonts, and leaves a running `coverage_start` alone.
+- `class X extends Worker` keeps its methods, and binary worker messages are recorded as a type and size.
+- `ws_intercept` and `ws_unintercept` reach iframes that are already loaded. `shadow_trees` finds closed roots inside open ones. `device_requests` lists picker requests only. Parallel `heap_snapshot` calls on one session run one after the other.
+- Browxai for Windows: the service connects to the app for approvals through its helper and can reconnect; Start and Stop run one at a time; a file replacement that Windows stops half way is completed or undone; prompts follow the chosen language; Health shows a stopped service; a blocked app is never kept as the default; paths with a trailing separator, multi-line Codex arrays and shortcuts with accented names are read.
+- Browxai for Windows: a cancelled or failed seal signature leaves the saved settings readable.
+- Approval prompt text with an unpaired surrogate is sent with a replacement character.
+- Excalidraw plugin: `add_element` fills in the fields the app expects. Tldraw plugin: `delete_shape` reports a shape that is unknown or was not deleted.
+
+## [0.38.0] - 2027-01-02
+
+**Upgrading from 0.37.0.** On macOS, update the app along with the package, because the desktop helper changed. Remove `target` from `find` steps in flow files. Approve `byob_action` for `caches_get` in an attached session. On macOS and Linux, the server starts only on a `config.json` that its own user or root owns. A server running as root also accepts one owned by the workspace folder's owner.
+
+**Upgrading: approvals need a channel.** When an MCP client starts browxai without `operator-channel` and stderr is not a terminal, an action that needs approval is refused at once. It used to wait for an answer typed in DevTools. Turn on `operator-channel`. For `byob_action` you can also turn on `self-approval` and call `approve_actions`, or remove the hook from `BROWX_CONFIRM_REQUIRED`.
+
+**Upgrading: runtime updates need an HTTPS registry.** `browxai runtime install` and `update` accept a version only when the registry gives `https:` URLs for its tarball and its attestations. With an `http:` registry or mirror in your npm config, the version is held as `verification failed`. Point npm at an `https:` registry, then run `browxai runtime update --version X.Y.Z` to release the hold.
+
+**Upgrading: at-rest key files on Windows.** `BROWX_AT_REST_KEY_FILE` and every `BROWX_AT_REST_OLD_KEY_FILES` entry must grant access only to your account, Administrators and SYSTEM, in a directory no other account can write. Until then, encrypted files are neither read nor written. For each key file, run this in Command Prompt, and move the key if another account can write to its directory: `icacls <key file> /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:F"`.
+
+**Upgrading: HAR files hold less.** More API key, token and client secret headers are written with an empty value, and so are entries with those names in the HAR's parsed query and form lists. The URL and the body text keep such a value unless it is a registered secret or has a known token format, so check a file before you share it. Known token formats become `[REDACTED:<kind>]`, and a username or password in a URL is removed. Replaying such a file serves responses without those header values. HAR files written by 0.37.0 or older are not changed, so record them again before you share them.
+
+**Upgrading: plugin pins.** Pins in `plugins-lock.json` are rewritten at the next server start when they match, with nothing to accept. After a downgrade to 0.37.0 or older, run `browxai plugin sync --accept-changed` with the older version. A plugin accepted with that flag loses its registry integrity and `kalebtec` tier until you remove it and install it again.
 
 ### Added
 
@@ -23,7 +77,10 @@ surface" covers.
 - An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - On Windows, at-rest key files and their directories are checked by NTFS ACL, as file modes are on macOS and Linux.
 - Updated the header names and value formats that HAR files, replay recordings and tool results mask. The tool reference lists them under HAR record / replay.
-- `browxai runtime` reads the staged `package-lock.json` and the signature of the provenance attestation when it checks a version.
+- `browxai runtime` reads the staged `package-lock.json` and the signature of the provenance attestation when it checks a version, and needs `https:` URLs for the tarball and the attestations.
+- Tool arguments have size limits, and a call over one is refused. `await_human` takes a `prompt` of up to 4000 characters and up to 256 `choices` of up to 500 characters each, which had no limit before.
+- A plugin whose `register()` takes longer than 15 s does not load, and neither does one with a namespace over 64 characters.
+- `@browxai/plugin-figma`, `@browxai/plugin-tldraw`, `@browxai/plugin-excalidraw` and `@browxai/plugin-example` are 0.1.3. The three canvas plugins refuse numbers that are not finite, and return `eval-failed` with the reason when the page check fails, where they used to return the not-loaded code. The manifests no longer carry a `trust` field, which the host works out itself.
 - `linux-app`: the helper's socket directory is removed when the server process exits.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
@@ -50,31 +107,9 @@ surface" covers.
 - Exported Playwright specs read a recorded `<NAME>` alias from the environment variable `NAME`. `browxai compile` refuses a flow that types one, as it does for `secret` inputs.
 - `end_recording` leaves out of the flow draft, and names in `warnings`, a step a flow file cannot hold: an action with no flow form such as `scroll`, or a target inside an iframe or a `contextRef`.
 - `ios-app`: `click`, `fill` and `press` refuse an element whose centre is off screen. `scroll({ by })` drags the distance asked for.
-- Native refs without a testID: a ref is stale when its control was renamed, and when an element with the same role and name came or went. It refuses while several elements share its role and name. An `ios-app` ref to an element with a label of its own now follows it to a new place. Take a new `snapshot`. Not tried on a simulator or a phone.
-- On `android-app` and desktop engines a ref to a text field whose text changed is stale once the number of text fields changed too. On all native engines this also holds for a text field without a name or testID.
-- Desktop refs whose identifier several elements share are told apart by role, name and position, and refuse with `stale-element` when that no longer fits.
-- `grant_permissions` without an `origin` covers the origin of the current page, as documented, and a new grant for an origin replaces the earlier one.
-- `canvas_capture` returns `no-canvas` when the given `ref` or `selector` names no canvas.
-- On an attached session `set_locale` and `seed_random` cover the session's own tab and the popups it opened, before or after the call. Other tabs keep their own values.
-- `device_boot` starts the emulator on a port it picks from 5554 to 5584, and refuses with `native-boot-failed` when none is free. Calls that run at once in one server each return their own emulator. Not tried on a device.
-- Windows app: a machine without a TPM can use the DPAPI fallback also when its crypto provider only reports that the device is not ready. TPM Base Services has to confirm that there is no TPM, and a settings seal made with a TPM stays refused. Not tried on such a machine.
-- The descriptions of `set_locale` and `sw_intercept_fetch` say what each one covers: `set_locale` leaves `Accept-Language` as it is, and `sw_intercept_fetch` answers requests the page makes that no service worker answers.
-- Desktop `select` refuses more than one value.
-- `linux-app`: password fields of Qt and GTK 4 apps show as `<secure>` and refuse `fill` and typing. On X11 a click where another app's popup covers the target refuses, `scroll` sends one wheel notch per 120 px, and letters refuse while Caps Lock is on.
-- `windows-app`: a chord whose character the keyboard layout can't give without another modifier refuses with `desktop-key-invalid` and names the modifier.
-- Pipe and socket peers on Windows may hold a filtered token when browxai's own token is filtered too, as on an administrator account under UAC. Tokens with restricting SIDs are refused.
-- Codex and JSON client entries: `doctor --fix` keeps every other setting of the `browxai` entry.
-- The Browxai Windows app's logon task has no time limit. Turn Start at logon off and on once to update an existing task.
 
 ### Fixed
 
-- `text_search` finds plain text, such as the words of a paragraph, on Chromium. Before, it dropped a match whose text had no accessible element of its own as not visible.
-- `browxai serve` converts the input schema of each tool once. Before, every `tools/list` converted all of them again, and the daemon answered no other call meanwhile.
-- Windows app: the tray shows when a desktop helper that the service started is running, with its Stop control. Stop ends all of them, and each one can first release a mouse button it holds. A desktop session opened later starts a helper again. Stopping the service ends its helpers the same way. Not tried on Windows.
-- Windows app: a service start that was cancelled no longer shows as a failure in the setup wizard and Health.
-- Windows app: when writing the settings seal fails part way, the earlier seal stays readable.
-- `linux-app` and `windows-app`: the desktop helper releases the mouse buttons it holds when its connection ends. On Windows it keeps track of more than one held button.
-- `macos-app`: a mouse button the helper holds is released in place when its `up` is refused. Not tried on a live Mac.
 - `windows-app`: typing runs its stop, human-pause and focus checks right before each chunk, and every refusal part way through reports in `sent` how many code units were typed.
 - Arguments and records masked with `applyMaskDeep`, such as diagnostics and replay data, also mask a number equal to a registered value of six or more digits, at least four after leading zeros, read as a number (`12345` for `012345`).
 - `await_human` with `secret: true` on a kind other than `input` names the wrong kind, also when the `secrets` capability is off.
@@ -132,20 +167,6 @@ surface" covers.
 - `browxai chrome stop` gives Chrome up to 5 s to exit before it is killed.
 - `browxai runtime` reports a Codex client table that it cannot read.
 - `start_har` and `open_session({ har })` describe `urlFilter` as a glob, which is what it always was.
-- Desktop engines on Linux and Windows leave the helper's own input out of the human pause, so `drag`, chord sequences and click-then-type work with the pause on. `mouse_up` reaches the helper for a button the session holds. When a check refuses that release, the Linux and Windows helpers let the button go where the pointer is.
-- `linux-app` on Wayland waits for the desktop portal's consent dialog, and the answer to it does not count as use of the desktop. A refusal part way through typing says how much was typed.
-- `windows-app` works in physical pixels at any display scale, sends the character `press` names in its case, and returns the root with `truncated` for a slow window.
-- `find` on native engines returns hints that work as selectors, also for names with quotes or line breaks, and gives each of several equal elements its own box.
-- Desktop key chords accept `Control++` and `" "`.
-- `device_boot` fails at once when the emulator process fails. Multi-line typing on an Android phone checks the foreground app before each line. `grant_permissions` with `reset` covers only what the current app was granted.
-- `desktop_app_launch` uses the live allow and block lists.
-- CSS coverage names its style sheets on a page that was already loaded and on later runs. `perf_audit` reports layout thrashing and late fonts, and leaves a running `coverage_start` alone.
-- `class X extends Worker` keeps its methods, and binary worker messages are recorded as a type and size.
-- `ws_intercept` and `ws_unintercept` reach iframes that are already loaded. `shadow_trees` finds closed roots inside open ones. `device_requests` lists picker requests only. Parallel `heap_snapshot` calls on one session run one after the other.
-- Browxai for Windows: the service connects to the app for approvals through its helper and can reconnect; Start and Stop run one at a time; a file replacement that Windows stops half way is completed or undone; prompts follow the chosen language; Health shows a stopped service; a blocked app is never kept as the default; paths with a trailing separator, multi-line Codex arrays and shortcuts with accented names are read.
-- Browxai for Windows: a cancelled or failed seal signature leaves the saved settings readable.
-- Approval prompt text with an unpaired surrogate is sent with a replacement character.
-- Excalidraw plugin: `add_element` fills in the fields the app expects. Tldraw plugin: `delete_shape` reports a shape that is unknown or was not deleted.
 
 ### Security
 
@@ -5189,6 +5210,7 @@ First public release. The stable tool surface is frozen at this version.
   and Pi: MCP-server registration per harness plus a portable "driving browxai
   well" Agent Skill.
 
+[0.38.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.38.0
 [0.37.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.37.0
 [0.36.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.36.0
 [0.35.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.35.0

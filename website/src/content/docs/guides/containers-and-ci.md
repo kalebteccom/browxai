@@ -24,7 +24,7 @@ variables (plus `NODE_ENV=production`) and declares `/workspace` as a volume.
 ### Why the tag has to match
 
 browxai pins `playwright-core` to one exact version, and the base image tag names
-the same version (`v1.65.1-noble` for browxai 0.37.0). The browser inside the
+the same version (`v1.65.1-noble` for browxai 0.38.0). The browser inside the
 image is the build that Playwright version expects. With any other tag the
 browser and the driver disagree, and the first session fails with Playwright's
 "Executable doesn't exist" error.
@@ -34,7 +34,7 @@ build stops with a message when you leave it out. Read that release's Playwright
 version from the registry:
 
 ```bash
-npm view browxai@0.37.0 dependencies.playwright-core
+npm view browxai@0.38.0 dependencies.playwright-core
 ```
 
 When you move to a newer browxai whose Playwright version differs, change the tag
@@ -53,7 +53,7 @@ build:
 
 ```bash
 mkdir browxai-lock && cd browxai-lock
-npm install --package-lock-only --ignore-scripts --save-exact browxai@0.37.0
+npm install --package-lock-only --ignore-scripts --save-exact browxai@0.38.0
 cp package.json package-lock.json ../deploy/
 ```
 
@@ -73,7 +73,7 @@ Dockerfile change is not built or run here.
 ### Build and check it
 
 ```bash
-docker build --build-arg BROWXAI_VERSION=0.37.0 -t browxai-ref deploy/
+docker build --build-arg BROWXAI_VERSION=0.38.0 -t browxai-ref deploy/
 docker run --rm browxai-ref doctor
 ```
 
@@ -203,7 +203,7 @@ for an MCP client on the same machine. It carries no secret and has no default
 version, so you name the release you checked:
 
 ```bash
-export BROWXAI_VERSION=0.37.0
+export BROWXAI_VERSION=0.38.0
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
@@ -325,7 +325,7 @@ The `security_opt` list should hold both `no-new-privileges:true` and the seccom
 entry, and the environment should show `BROWX_CHROMIUM_SANDBOX: "on"`.
 
 ```bash
-export BROWXAI_VERSION=0.37.0
+export BROWXAI_VERSION=0.38.0
 docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --build
 docker exec browxai-reference browxai call open_session '{"session":"check","mode":"incognito"}'
 ```
@@ -379,7 +379,7 @@ ip6tables -n -L DOCKER-USER >/dev/null 2>&1 || v6chain=FORWARD
 ip6tables -I "$v6chain" -i br-browxai -j REJECT
 ip6tables -I INPUT -i br-browxai -j REJECT
 
-BROWXAI_VERSION=0.37.0 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
+BROWXAI_VERSION=0.38.0 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
 ```
 
 The script stops at the first error, and first checks that Docker manages a
@@ -548,7 +548,7 @@ Then, in this order:
 
    ```bash
    export BROWX_OPERATOR_TOKEN=$(openssl rand -hex 16)
-   BROWXAI_VERSION=0.37.0 docker compose -f deploy/compose.yaml -f operator.yaml up -d --build
+   BROWXAI_VERSION=0.38.0 docker compose -f deploy/compose.yaml -f operator.yaml up -d --build
    ```
 
 browxai reads the two variables once at start and removes them from its own
@@ -710,7 +710,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the reference image
-        run: docker build --build-arg BROWXAI_VERSION=0.37.0 -t browxai-ref deploy/
+        run: docker build --build-arg BROWXAI_VERSION=0.38.0 -t browxai-ref deploy/
       - name: Check the environment
         run: docker run --rm browxai-ref doctor
       - name: Run the script
