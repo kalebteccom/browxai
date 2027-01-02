@@ -158,6 +158,11 @@ export async function attachPermissionPolicy(
   }
 }
 
+/** The permissions the policy grants on every origin. */
+export function allowedByPolicy(state: Pick<PermissionPolicyState, "modeFor">): string[] {
+  return SUPPORTED_PERMISSIONS.filter((name) => state.modeFor(name) === "allow");
+}
+
 /** Apply the policy's baseline by computing the set of permissions that should
  *  be GRANTED (mode `allow`) and routing them through Playwright's
  *  `context.grantPermissions`. Permissions in `deny`/`raise`/`ask-human` are
@@ -183,10 +188,7 @@ export async function applyCdpBaseline(
   context: BrowserContext,
   state: PermissionPolicyState,
 ): Promise<void> {
-  const allowList: string[] = [];
-  for (const name of SUPPORTED_PERMISSIONS) {
-    if (state.modeFor(name) === "allow") allowList.push(name);
-  }
+  const allowList = allowedByPolicy(state);
   try {
     // Clear first so a previous policy's grants don't leak when the next
     // policy reduces the allow list.

@@ -128,6 +128,39 @@ async function ensureExcalidrawLoaded(api: PluginApi): Promise<ToolResponse | nu
   return null;
 }
 
+/**
+ * Page-side object literal with every field Excalidraw keeps on an element, at
+ * the values its own element factory uses. `updateScene` stores elements as
+ * given and the canvas renderer reads these fields without a check, so an
+ * element that misses one stops the scene from drawing. `seed` is the caller's
+ * element in the surrounding expression.
+ */
+const ELEMENT_DEFAULTS = `Object.assign(
+        {
+          angle: 0, strokeColor: "#1e1e1e", backgroundColor: "transparent", fillStyle: "solid",
+          strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, groupIds: [],
+          frameId: null, index: null, roundness: null,
+          seed: Math.floor(Math.random() * 2147483647) + 1,
+          version: 1, versionNonce: 0, isDeleted: false, boundElements: null,
+          updated: Date.now(), link: null, locked: false,
+        },
+        seed.type === "text" && {
+          text: "", originalText: seed.text || "", fontSize: 20, fontFamily: 1, textAlign: "left",
+          verticalAlign: "top", containerId: null, lineHeight: 1.25, autoResize: true,
+        },
+        (seed.type === "line" || seed.type === "arrow") && {
+          points: [[0, 0], [seed.width, seed.height]], lastCommittedPoint: null, startBinding: null,
+          endBinding: null, startArrowhead: null, endArrowhead: seed.type === "arrow" ? "arrow" : null,
+        },
+        seed.type === "arrow" && { elbowed: false },
+        seed.type === "freedraw" && {
+          points: [[0, 0], [seed.width, seed.height]], pressures: [], simulatePressure: true,
+          lastCommittedPoint: null,
+        },
+        seed.type === "image" && { status: "pending", fileId: null, scale: [1, 1], crop: null },
+        (seed.type === "frame" || seed.type === "magicframe") && { name: null },
+      )`;
+
 export const handlers = {
   /** `excalidraw.get_scene_state()` → `{ok, elements:[...], appState:{...}}`. */
   async get_scene_state(api: PluginApi, _args: unknown): Promise<ToolResponse> {
@@ -194,7 +227,7 @@ export const handlers = {
       // if the caller didn't supply it. The crypto.randomUUID() path
       // matches what Excalidraw itself does on internal creation.
       const id = seed.id || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "el-" + Date.now() + "-" + Math.random().toString(36).slice(2));
-      const newEl = Object.assign({}, seed, { id });
+      const newEl = Object.assign(${ELEMENT_DEFAULTS}, seed, { id });
       apiRef.updateScene({ elements: before.concat([newEl]) });
       return { elementId: id };
     })()`;
@@ -282,7 +315,7 @@ export function register(api: PluginApi): void {
     `${api.namespace}.add_element`,
     {
       description:
-        "Append a scene element via `excalidrawAPI.updateScene({elements: [...existing, new]})`. Required: `type, x, y, width, height`; any extra fields are passed through to Excalidraw. Returns `{ok, elementId}` — id minted via `crypto.randomUUID()` if not supplied. App-not-loaded / bad-arg surface structured errors.",
+        "Append a scene element via `excalidrawAPI.updateScene({elements: [...existing, new]})`. Required: `type, x, y, width, height`; any extra fields are passed through to Excalidraw, and fields you leave out get its defaults (stroke, fill, font, points and so on). Returns `{ok, elementId}`, id minted via `crypto.randomUUID()` if not supplied. App-not-loaded / bad-arg surface structured errors.",
       inputSchema: {
         type: "object",
         properties: {

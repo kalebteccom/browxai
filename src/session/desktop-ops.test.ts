@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSessionHandle } from "../engine/index.js";
 import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
 import { DesktopLeaseTable } from "../engine/adapters/desktop/desktop-lease.js";
+import { parseIdentity } from "../engine/adapters/desktop/desktop-identity.js";
+import { DesktopPolicyRuntime } from "../engine/adapters/desktop/desktop-prompt-cooldown.js";
 import { launchDesktopSession } from "../engine/adapters/desktop/desktop-launch.js";
 import {
   defaultDesktop,
@@ -570,5 +572,58 @@ describe("quit on close (BROWX_DESKTOP_QUIT_ON_CLOSE)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("desktop_app_launch reads the live policy again before it launches", () => {
+  const NOTES = "com.example.notes";
+
+  it.each([
+    ["a standing allow that ended", [], "desktop-app-needs-person"],
+    ["a new ban", [NOTES], "desktop-app-permabanned"],
+  ])("refuses on %s during the signer check", async (_label, banned, code) => {
+    const desktop = defaultDesktop();
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    desktop.apps = [{ identity: NOTES, pid: 100, name: "Notes", frontmost: true }];
+    const made = fakeHelper(desktop);
+    const runtime = new DesktopPolicyRuntime();
+    let change = false;
+    const macHandle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "live", desktopApp: { id: NOTES } },
+      {
+        env: {
+          BROWX_DESKTOP_APPS: NOTES,
+          BROWX_DESKTOP_APPS_SOURCE: NOTES,
+          BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=apple`,
+        },
+        hostPlatform: "darwin",
+        leases: new DesktopLeaseTable(),
+        connect: async () => new DesktopHelperClient(made.transport),
+        operator: {
+          ask: vi.fn(async () => ({ decision: "deny" as const })),
+          connected: () => true,
+          desktopPromptV2: () => true,
+          sendDesktopOpenNotice: () => undefined,
+          close: () => undefined,
+        },
+        runtime,
+        verifySigner: async () => {
+          if (change)
+            runtime.replaceLiveLists(
+              "macos",
+              [],
+              banned.map((id) => parseIdentity("macos", id)),
+            );
+          return { ok: true };
+        },
+      },
+    );
+    change = true;
+    await expect(launchDesktopApp(macHandle, NOTES, approve)).rejects.toMatchObject({ code });
+    expect(made.helper.methods()).not.toContain("launch");
+    expect(approve).not.toHaveBeenCalled();
+    await macHandle.close();
   });
 });

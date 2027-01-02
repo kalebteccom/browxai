@@ -3,6 +3,7 @@
 //
 // Pure TypeScript with zero `playwright-core` imports.
 
+import { locatorRole } from "../util/locator-role.js";
 import { parseTemplateSegments, type FlowInputSpec } from "./interpolation.js";
 import type { LocatorDiagnostic } from "./stability.js";
 import type { FlowOutputType, FlowValidationIssue } from "./types.js";
@@ -245,14 +246,14 @@ export function locatorExprFromSelector(selector: string): string {
     /^role=([a-zA-Z][a-zA-Z0-9-]*)\[name=("((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\]$/,
   );
   if (roleNameMatch) {
-    const role = roleNameMatch[1] ?? "";
+    const role = locatorRole(roleNameMatch[1] ?? "");
     const rawName = roleNameMatch[3] ?? roleNameMatch[4] ?? "";
     const name = rawName.replace(/\\(["'\\])/g, "$1");
     return `page.getByRole(${jsString(role)}, { name: ${jsString(name)} })`;
   }
   const roleOnlyMatch = s.match(/^role=([a-zA-Z][a-zA-Z0-9-]*)$/);
   if (roleOnlyMatch) {
-    const role = roleOnlyMatch[1] ?? "";
+    const role = locatorRole(roleOnlyMatch[1] ?? "");
     return `page.getByRole(${jsString(role)})`;
   }
   return `page.locator(${jsString(s)})`;

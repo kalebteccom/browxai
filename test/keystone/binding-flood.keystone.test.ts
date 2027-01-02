@@ -137,11 +137,11 @@ const OVER_CHUNKS = 7500;
 // firing them all and awaiting once, then closes. The outcome lands in the title.
 const WRITER_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>writer</title></head>
 <body>
-<button data-testid="w-await" onclick="writeLoop(300, true)">await 300</button>
-<button data-testid="w-burst" onclick="writeLoop(900, false)">burst 900</button>
-<button data-testid="w-over" onclick="writeLoop(${OVER_CHUNKS}, false)">burst ${OVER_CHUNKS}</button>
+<button data-testid="w-await" onclick="writeLoop(300, true, 30000)">await 300</button>
+<button data-testid="w-burst" onclick="writeLoop(900, false, 30000)">burst 900</button>
+<button data-testid="w-over" onclick="writeLoop(${OVER_CHUNKS}, false, 3000)">burst ${OVER_CHUNKS}</button>
 <script>
-  async function writeLoop(n, awaitEach) {
+  async function writeLoop(n, awaitEach, pendingAfterMs) {
     var h = await window.showSaveFilePicker({ suggestedName: "o.bin" });
     var w = await h.createWritable();
     var chunk = new Uint8Array(1024).fill(65);
@@ -153,8 +153,9 @@ const WRITER_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>wri
     ps.push(w.close());
     var outcome = await Promise.race([
       Promise.all(ps).then(function () { return "ok"; }, function (e) { return "rejected:" + e.name; }),
-      // Negative-assertion deadline: shed writes never settle, so report "pending" if Promise.all does not finish.
-      new Promise(function (r) { setTimeout(function () { r("pending"); }, 3000); }),
+      // Shed writes never settle, so the over-budget writer reports "pending" after 3 s. The
+      // other two are expected to finish and get longer, for a busy CI host.
+      new Promise(function (r) { setTimeout(function () { r("pending"); }, pendingAfterMs); }),
     ]);
     document.title = "WRITE-" + outcome;
   }
@@ -370,7 +371,7 @@ describe("binding budget — file writer loops, real Chromium", () => {
       files: [{ path: file }],
     });
     await json("click", { session, selector: `[data-testid="${testid}"]` });
-    const snap = await pollSnapshot(() => text("snapshot", { session }), "WRITE-", 15_000);
+    const snap = await pollSnapshot(() => text("snapshot", { session }), "WRITE-", 45_000);
     const title = /WRITE-[^\s"]+/.exec(snap)?.[0] ?? "";
     const path = join(workspace, file);
     return { title, bytes: existsSync(path) ? statSync(path).size : null };

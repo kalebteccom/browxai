@@ -45,10 +45,17 @@ const STATE_SENSITIVE: u32 = 24; // ATSPI_STATE_SENSITIVE
 const STATE_SHOWING: u32 = 25; // ATSPI_STATE_SHOWING
 const STATE_VISIBLE: u32 = 30; // ATSPI_STATE_VISIBLE
 
+/// `ATSPI_ROLE_PASSWORD_TEXT`, and the role name this module gives it.
+const ROLE_PASSWORD_TEXT: u32 = 40;
+const PASSWORD_TEXT: &str = "password text";
+/// The role names that may be a password field's when `GetRole` does not say.
+const TEXT_ENTRY_ROLES: [&str; 3] = ["text", "text box", "entry"];
+
 const MAX_SECURE_FOCUS_SCAN_NODES: usize = 4096;
 const MAX_SECURE_FOCUS_SCAN_TIME: Duration = Duration::from_secs(3);
 const MAX_IDENTIFIER_SCAN_NODES: usize = 4096;
 const MAX_IDENTIFIER_SCAN_TIME: Duration = Duration::from_secs(3);
+const MAX_INDEX_PATH_SCAN_TIME: Duration = Duration::from_secs(3);
 const MAX_ELEMENT_INDEX_PATH_LEN: usize = 64;
 const MAX_WINDOW_GEOM_MATCH_DIST: f64 = 64.0;
 const MAX_VALUE_CHARS: i32 = 4096;
@@ -655,20 +662,56 @@ impl AtSpiClient {
             };
         }
 
+        // An empty path is the window itself.
+        if path.index_path.is_empty() {
+            return Ok(win_ref);
+        }
+        let deadline = Instant::now() + MAX_INDEX_PATH_SCAN_TIME;
         let mut current = win_ref;
         for &child_idx in &path.index_path {
-            let children = self.get_children(&current.0, current.1.as_str())?;
-            let next = children
-                .into_iter()
-                .nth(child_idx as usize)
-                .ok_or_else(|| {
-                    HelperError::stale_element(format!(
-                        "element index {child_idx} out of bounds while resolving path."
-                    ))
-                })?;
-            current = next;
+            current = self.nth_listed_child(&current, child_idx, deadline)?;
+        }
+        if let Some(role) = path.role.as_deref() {
+            let (bus, obj) = (current.0.as_str(), current.1.as_str());
+            let live_role = self.get_role_name(bus, obj)?;
+            let live_label = self.get_label(bus, obj)?;
+            if live_role.as_deref().unwrap_or("unknown") != role || live_label != path.label {
+                return Err(HelperError::stale_element(
+                    "the element at this path no longer has the role and label of the snapshot.",
+                ));
+            }
         }
         Ok(current)
+    }
+
+    /// The child a snapshot lists at `index` under `parent`. A snapshot leaves hidden
+    /// children out, so they are not counted here either.
+    fn nth_listed_child(
+        &self,
+        parent: &ObjRef,
+        index: u32,
+        deadline: Instant,
+    ) -> HelperResult<ObjRef> {
+        let mut left = index;
+        for child in self.get_children(&parent.0, parent.1.as_str())? {
+            if Instant::now() >= deadline {
+                return Err(HelperError::stale_element(
+                    "resolving the element path took too long.",
+                ));
+            }
+            let states = self.get_states(&child.0, child.1.as_str())?;
+            let rect = self.get_extents(&child.0, child.1.as_str())?;
+            if should_prune(is_visible(&states), rect, false) {
+                continue;
+            }
+            if left == 0 {
+                return Ok(child);
+            }
+            left -= 1;
+        }
+        Err(HelperError::stale_element(format!(
+            "element index {index} out of bounds while resolving path."
+        )))
     }
 
     fn find_app_root(&self, pid: u32) -> HelperResult<ObjRef> {
@@ -715,23 +758,26 @@ impl AtSpiClient {
         if let Some(xw) = target_x11 {
             // Prefer exact title match against the X11 window title.
             if !xw.title.is_empty() {
+                let mut same_title = Vec::new();
                 for cand in &windows {
                     let name = self
                         .get_string_prop(&cand.0, cand.1.as_str(), IFACE_ACCESSIBLE, "Name")?
                         .unwrap_or_default();
                     if name == xw.title {
-                        return Ok(cand.clone());
+                        same_title.push(cand.clone());
                     }
+                }
+                if same_title.len() > 1 {
+                    return self.pick_same_title(same_title, xw);
+                }
+                if let Some(only) = same_title.pop() {
+                    return Ok(only);
                 }
             }
             // Fall back to closest bounding-box geometry match.
             let mut best: Option<(f64, ObjRef)> = None;
             for cand in &windows {
-                let rect = self.get_extents(&cand.0, cand.1.as_str())?;
-                let dist = (rect.x - xw.frame.x).abs()
-                    + (rect.y - xw.frame.y).abs()
-                    + (rect.width - xw.frame.width).abs()
-                    + (rect.height - xw.frame.height).abs();
+                let dist = frame_distance(self.get_extents(&cand.0, cand.1.as_str())?, xw.frame);
                 if best.as_ref().is_none_or(|(b, _)| dist < *b) {
                     best = Some((dist, cand.clone()));
                 }
@@ -746,6 +792,31 @@ impl AtSpiClient {
             DESKTOP_WINDOW_NOT_FOUND,
             format!("no accessible window matched {window_id:?}."),
         ))
+    }
+
+    /// The accessible window for `xw` among several with its title.
+    fn pick_same_title(
+        &self,
+        mut windows: Vec<ObjRef>,
+        xw: &DesktopWindow,
+    ) -> HelperResult<ObjRef> {
+        let mut seen = Vec::with_capacity(windows.len());
+        for (bus, path) in &windows {
+            let active = has_state(&self.get_states(bus, path.as_str())?, STATE_ACTIVE);
+            let dist = frame_distance(self.get_extents(bus, path.as_str())?, xw.frame);
+            seen.push((active, dist));
+        }
+        match index_of_same_title(xw.focused, &seen) {
+            Some(idx) => Ok(windows.swap_remove(idx)),
+            None => Err(HelperError::refused(
+                DESKTOP_WINDOW_NOT_FOUND,
+                format!(
+                    "{} windows of the application share the title and place of window {}, so its accessible window cannot be told apart. Ask the person to move one of them.",
+                    windows.len(),
+                    xw.window_id
+                ),
+            )),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -774,7 +845,7 @@ impl AtSpiClient {
 
         let states = self.get_states(bus, path)?;
         let rect = self.get_extents(bus, path)?;
-        let visible = has_state(&states, STATE_VISIBLE) || has_state(&states, STATE_SHOWING);
+        let visible = is_visible(&states);
         if !is_root && should_prune(visible, rect, state.budget.include_hidden()) {
             return Ok(None);
         }
@@ -786,13 +857,7 @@ impl AtSpiClient {
             .get_role_name(bus, path)?
             .unwrap_or_else(|| "unknown".to_string());
         let secure = is_secure_role(&role);
-        let name = self
-            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Name")?
-            .filter(|s| !s.is_empty());
-        let description = self
-            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Description")?
-            .filter(|s| !s.is_empty());
-        let label = name.or(description);
+        let label = self.get_label(bus, path)?;
         let identifier = self.get_identifier(bus, path)?;
         // RFC 0016 section 9: never read Text or Value on a `password text` node.
         let value = if secure {
@@ -908,11 +973,39 @@ impl AtSpiClient {
         self.try_get_children(bus, path)?
     }
 
+    /// The name, else the description.
+    fn get_label(&self, bus: &str, path: &str) -> HelperResult<Option<String>> {
+        for prop in ["Name", "Description"] {
+            let text = self.get_string_prop(bus, path, IFACE_ACCESSIBLE, prop)?;
+            if let Some(text) = text.filter(|s| !s.is_empty()) {
+                return Ok(Some(text));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The role name, and `password text` for every password field. Qt and GTK 4 name a
+    /// password field like any other text field and tell them apart in `GetRole` only, so
+    /// without that answer any text entry counts as one.
     fn get_role_name(&self, bus: &str, path: &str) -> HelperResult<Option<String>> {
-        Ok(self
+        let number = self
+            .call(bus, path, IFACE_ACCESSIBLE, "GetRole", &())?
+            .ok()
+            .and_then(|r| r.body().deserialize::<u32>().ok());
+        if number == Some(ROLE_PASSWORD_TEXT) {
+            return Ok(Some(PASSWORD_TEXT.to_string()));
+        }
+        let name = self
             .call(bus, path, IFACE_ACCESSIBLE, "GetRoleName", &())?
             .ok()
-            .and_then(|r| r.body().deserialize::<String>().ok()))
+            .and_then(|r| r.body().deserialize::<String>().ok());
+        Ok(name.map(|name| {
+            if number.is_none() && TEXT_ENTRY_ROLES.contains(&name.as_str()) {
+                PASSWORD_TEXT.to_string()
+            } else {
+                name
+            }
+        }))
     }
 
     /// No states when the element answers with an error.
@@ -997,7 +1090,10 @@ impl AtSpiClient {
     }
 
     fn read_value(&self, bus: &str, path: &str, role: &str) -> HelperResult<Option<String>> {
-        if !matches!(role, "text" | "entry" | "spin button" | "combo box") {
+        if !matches!(
+            role,
+            "text" | "text box" | "entry" | "spin button" | "combo box"
+        ) {
             return Ok(None);
         }
         Ok(self
@@ -1193,6 +1289,32 @@ fn has_state(states: &[u32], bit: u32) -> bool {
         .is_some_and(|mask| (mask & (1u32 << offset)) != 0)
 }
 
+fn is_visible(states: &[u32]) -> bool {
+    has_state(states, STATE_VISIBLE) || has_state(states, STATE_SHOWING)
+}
+
+fn frame_distance(a: NativeRect, b: NativeRect) -> f64 {
+    (a.x - b.x).abs() + (a.y - b.y).abs() + (a.width - b.width).abs() + (a.height - b.height).abs()
+}
+
+/// Which of several accessible windows with one title is the X11 window. `seen` holds
+/// whether each is active and how far its frame is from that window's. The active state
+/// decides when the toolkit reports one, then the frame, when only one is near.
+fn index_of_same_title(focused: bool, seen: &[(bool, f64)]) -> Option<usize> {
+    let reported = seen.iter().any(|(active, _)| *active);
+    let left: Vec<usize> = (0..seen.len())
+        .filter(|&i| !reported || seen[i].0 == focused)
+        .collect();
+    if let [only] = left[..] {
+        return Some(only);
+    }
+    let mut near = left
+        .into_iter()
+        .filter(|&i| seen[i].1 <= MAX_WINDOW_GEOM_MATCH_DIST);
+    let first = near.next()?;
+    near.next().is_none().then_some(first)
+}
+
 pub fn pick_action_index(
     actions: &[(String, String, String)],
     action: DesktopElementAction,
@@ -1252,6 +1374,8 @@ fn collect_matches(
                 window_id: window_id.to_string(),
                 index_path: path.clone(),
                 identifier: node.identifier.clone(),
+                role: Some(node.role.clone()),
+                label: node.label.clone(),
             },
             node: node.clone(),
         });
@@ -1556,6 +1680,23 @@ mod tests {
             .code,
             DESKTOP_POINT_NOT_IN_TARGET
         );
+    }
+
+    #[test]
+    fn windows_with_one_title_are_told_apart_by_state_then_frame() {
+        let pick = index_of_same_title;
+        // The active state decides, whatever the frames.
+        assert_eq!(pick(true, &[(false, 0.0), (true, 50.0)]), Some(1));
+        assert_eq!(pick(false, &[(false, 50.0), (true, 0.0)]), Some(0));
+        // No active state reported, or several windows left: the only near one.
+        assert_eq!(pick(true, &[(false, 300.0), (false, 26.0)]), Some(1));
+        assert_eq!(
+            pick(false, &[(true, 0.0), (false, 300.0), (false, 26.0)]),
+            Some(2)
+        );
+        // Two near ones, or none, are not told apart.
+        assert_eq!(pick(true, &[(false, 0.0), (false, 26.0)]), None);
+        assert_eq!(pick(true, &[(false, 300.0), (false, 400.0)]), None);
     }
 
     #[test]

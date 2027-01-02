@@ -1,5 +1,6 @@
 // Unit-test the tldraw plugin handlers against a mocked `api.callTool`.
 
+import { runInNewContext } from "node:vm";
 import { describe, it, expect } from "vitest";
 import registerDefault, { handlers, register } from "./index.js";
 
@@ -102,7 +103,7 @@ describe("@browxai/plugin-tldraw handlers", () => {
       label: "delete_shape returns ok and shapeId",
       tool: "delete_shape",
       args: { shapeId: "shape:1" },
-      page: { deleted: "shape:1" },
+      page: { found: true, deleted: true },
       expected: { ok: true, shapeId: "shape:1" },
     },
     {
@@ -117,6 +118,33 @@ describe("@browxai/plugin-tldraw handlers", () => {
     expect(parseFirst(res)).toEqual(row.expected);
   });
 
+  // An editor that deletes only unlocked shapes, and none at all when read-only.
+  function editorApi(shapes: Map<string, { locked: boolean }>, readOnly = false) {
+    const editor = {
+      getShape: (id: string) => shapes.get(id),
+      deleteShapes: (ids: string[]) => {
+        for (const id of ids) if (!readOnly && !shapes.get(id)?.locked) shapes.delete(id);
+      },
+    };
+    return makeApi(async (_name, a) =>
+      evalEnvelope(runInNewContext((a as { expr: string }).expr, { window: { editor } })),
+    );
+  }
+
+  it.each([
+    ["an open shape", "open", false, { ok: true, shapeId: "open" }],
+    ["a locked shape", "locked", false, { ok: false, code: "delete-failed" }],
+    ["a shape in a read-only editor", "open", true, { ok: false, code: "delete-failed" }],
+    ["an unknown id", "gone", false, { ok: false, code: "shape-not-found" }],
+  ])("delete_shape reports what happened to %s", async (_label, shapeId, readOnly, expected) => {
+    const shapes = new Map([
+      ["open", { locked: false }],
+      ["locked", { locked: true }],
+    ]);
+    const res = await handlers.delete_shape(editorApi(shapes, readOnly), { shapeId });
+    expect(parseFirst(res)).toMatchObject(expected);
+  });
+
   it("escapes user strings via JSON.stringify in generated eval_js expressions", async () => {
     const seen: string[] = [];
     const trickyId = `shape:"1'\\2`;
@@ -126,7 +154,9 @@ describe("@browxai/plugin-tldraw handlers", () => {
       y: 2,
       props: { text: `hi "there"` },
     });
-    await handlers.delete_shape(loadedApi({ deleted: trickyId }, seen), { shapeId: trickyId });
+    await handlers.delete_shape(loadedApi({ found: true, deleted: true }, seen), {
+      shapeId: trickyId,
+    });
     await handlers.select_shapes(loadedApi({ selected: [trickyId] }, seen), {
       shapeIds: [trickyId],
     });

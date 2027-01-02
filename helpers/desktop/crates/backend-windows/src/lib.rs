@@ -196,13 +196,14 @@ impl DesktopBackend for WindowsBackend {
         target: &DesktopInputTarget,
         event: &DesktopPointerEvent,
     ) -> HelperResult<()> {
-        input::require_not_stopped()?;
+        // Checks Stop itself: a release it refuses still lets the held button go.
         #[cfg(windows)]
         {
             win32_input::perform_pointer(target, event)
         }
         #[cfg(not(windows))]
         {
+            input::require_not_stopped()?;
             let _ = (target, event);
             Err(windows_host_required())
         }
@@ -300,6 +301,12 @@ impl DesktopBackend for WindowsBackend {
         {
             Err(windows_host_required())
         }
+    }
+
+    fn close(&self) -> HelperResult<()> {
+        #[cfg(windows)]
+        win32_input::release_held_buttons();
+        Ok(())
     }
 }
 

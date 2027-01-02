@@ -450,8 +450,8 @@ daemon to browxai:
   human `acknowledge` request: `await_human` saw the page signed in or its
   `until` conditions hold, and no person answered. It never ends any other
   kind. A daemon that does not know an outcome should clear the card.
-  Browxai.app shows "Sign-in was detected" for `detected` on an `acknowledge`,
-  and reads it as a cancel on any other kind.
+  Browxai.app and the Windows app show "Sign-in was detected" for `detected` on
+  an `acknowledge`, and read it as a cancel on any other kind.
 - remotxai's `needs_input` push stays as its push doc defines it:
   `{ kind, session_id, label, at_ms }`. No browxai text goes into a push.
 

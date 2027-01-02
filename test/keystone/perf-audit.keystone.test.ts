@@ -182,3 +182,62 @@ describe("perf module keystone — layout_thrash_trace", () => {
     KEYSTONE_TIMEOUT,
   );
 });
+
+describe("perf module keystone, a page that is already loaded", () => {
+  it(
+    "coverage names its stylesheets in every run, and perf_audit leaves a running one alone",
+    async () => {
+      const session = "ks-coverage-loaded";
+      await callJson("open_session", { session, mode: "incognito" });
+      await callJson("navigate", { session, url: `${fixture.url}/perf-audit-page` });
+      const stop = async () => {
+        const r = await callJson<{ cssCoverage: CssCovEntry[] }>("coverage_stop", { session });
+        return r.cssCoverage.map((c) => c.url);
+      };
+      const named = expect.arrayContaining([expect.stringContaining("perf-dead.css")]) as unknown;
+
+      await callJson("coverage_start", { session });
+      expect(await stop()).toEqual(named);
+
+      await callJson("coverage_start", { session });
+      const audit = await callJson<{ ok: boolean; warnings: string[] }>("perf_audit", {
+        session,
+        durationMs: 500,
+      });
+      expect(audit.ok).toBe(true);
+      expect(audit.warnings.join()).toContain("coverage_stop");
+      expect(await stop()).toEqual(named);
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});
+
+describe("perf module keystone, perf_audit layout and font findings", () => {
+  it(
+    "reports forced layouts and a font that arrives late",
+    async () => {
+      const session = "ks-audit-layout-font";
+      await callJson("open_session", { session, mode: "incognito" });
+      const running = callJson<{ byCategory: Record<string, { issues: unknown[] }> }>(
+        "perf_audit",
+        {
+          session,
+          durationMs: 6000,
+          categories: ["layout-thrashing", "font-loading"],
+          format: "full",
+        },
+      );
+      // The first load can start before the trace does. The ones after it do not.
+      for (let i = 0; i < 3; i++) {
+        await callJson("navigate", { session, url: `${fixture.url}/late-font-page` });
+        await callJson("wait_for", { session, text: "font asked for", timeoutMs: 10_000 });
+      }
+      const { byCategory } = await running;
+      expect(byCategory["layout-thrashing"]!.issues).toHaveLength(1);
+      expect(JSON.stringify(byCategory["font-loading"]!.issues)).toContain("late.woff2");
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});

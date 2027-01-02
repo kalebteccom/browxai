@@ -303,7 +303,10 @@ public sealed partial class DesktopAppsPane : UserControl
     {
         DefaultAppComboBox.Items.Clear();
         DefaultAppComboBox.Items.Add(new ComboBoxItem { Tag = string.Empty, Content = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.default-app-none"), MinHeight = 44 });
-        var allows = proposed.DesktopAlwaysAllow ?? [];
+        // A blocked app cannot be the default, so it is not offered.
+        var allows = (proposed.DesktopAlwaysAllow ?? [])
+            .Where(a => !proposed.PermabannedDesktopIds.Any(b => DaemonSettingsParser.SameDesktopId(b, a.Id, DoctorFindingPlatform.Windows)))
+            .ToList();
         var selectedIdx = 0;
         for (var i = 0; i < allows.Count; i++)
         {
@@ -398,6 +401,9 @@ public sealed partial class DesktopAppsPane : UserControl
             {
                 next.Add(new DesktopPermabanEntry(picked.CanonicalIdentity, nowIso));
                 _session.StageDesktopPermaban(next);
+                // A blocked app cannot stay the default.
+                if (!string.IsNullOrEmpty(proposed.DesktopApp))
+                    EnsureValidDefaultApp(proposed.DesktopAlwaysAllow ?? [], proposed.DesktopApp);
             }
         }
         RefreshView();
@@ -439,9 +445,10 @@ public sealed partial class DesktopAppsPane : UserControl
     private void EnsureValidDefaultApp(IReadOnlyList<DesktopAlwaysAllowEntry> allows, string? current)
     {
         if (_session is null) return;
-        if (allows.Count == 0) { _session.StageDesktopDefaultApp(null); return; }
-        var listed = !string.IsNullOrEmpty(current) && allows.Any(a => DaemonSettingsParser.SameDesktopId(a.Id, current, DoctorFindingPlatform.Windows));
-        if (!listed) _session.StageDesktopDefaultApp(allows.Count >= 2 ? allows[0].Id : null);
+        _session.StageDesktopDefaultApp(SettingsWindowModel.ResolveDefaultDesktopApp(
+            allows.Select(a => a.Id).ToList(),
+            _session.BuildProposedSettings().PermabannedDesktopIds,
+            current));
     }
 
     private void OnDefaultAppSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -476,6 +483,9 @@ public sealed partial class DesktopAppsPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         if (sender is not TextBox box || !_numericBoxes.TryGetValue(box, out var settingId)) return;
+        // TrackDraft keeps the text at focus in Tag and clears it after this handler. The box shows the
+        // built-in default for an unset limit, so leaving it untouched must not save that default.
+        if (!SettingsDraftModel.ShouldStageOnBlur(box.Text, box.Tag as string)) return;
         var raw = box.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw))
         {

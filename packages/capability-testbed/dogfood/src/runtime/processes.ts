@@ -53,7 +53,15 @@ function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function startManagedProcess(input: {
+/** Every child still running, also one that is not ready yet. */
+const live = new Set<ManagedProcess>();
+
+/** Stop every child this process started. */
+export async function stopLiveProcesses(): Promise<void> {
+  await Promise.all([...live].map((proc) => proc.stop()));
+}
+
+export function startManagedProcess(input: {
   readonly name: string;
   readonly command: string;
   readonly args: readonly string[];
@@ -70,7 +78,7 @@ function startManagedProcess(input: {
   });
   child.stdout?.on("data", (chunk: Buffer) => pushBounded(stdout, chunk.toString("utf8")));
   child.stderr?.on("data", (chunk: Buffer) => pushBounded(stderr, chunk.toString("utf8")));
-  return {
+  const managed: ManagedProcess = {
     name: input.name,
     child,
     stdout,
@@ -90,6 +98,9 @@ function startManagedProcess(input: {
       });
     },
   };
+  live.add(managed);
+  child.once("close", () => live.delete(managed));
+  return managed;
 }
 
 async function newestMtime(root: string): Promise<number> {

@@ -180,7 +180,7 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
   {
     file: "src/page/ios-hierarchy.ts",
-    line: "entry.path.slice(0, cut)",
+    line: "path.slice(0, cut)",
     why: "an index cut: the parent's tree path",
   },
   {

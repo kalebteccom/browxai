@@ -1015,6 +1015,50 @@ public sealed class WindowsW3b3AdaptersTests
     }
 
     [Fact]
+    public void ShortcutPathInALegacyCodePageIsLeftToTheShellLinkFallback()
+    {
+        static byte[] BuildLink(byte[] target)
+        {
+            var bytes = new byte[76 + 28 + target.Length + 2];
+            bytes[0] = 0x4C;
+            new byte[] { 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 }.CopyTo(bytes, 4);
+            bytes[20] = 0x02; // HasLinkInfo
+            var info = bytes.AsSpan(76);
+            BinaryPrimitives.WriteUInt32LittleEndian(info, (uint)info.Length);
+            info[4] = 28; // LinkInfoHeaderSize without the Unicode offsets
+            info[8] = 1; // VolumeIDAndLocalBasePath
+            info[16] = 28; // LocalBasePathOffset
+            BinaryPrimitives.WriteUInt32LittleEndian(info[24..], (uint)(28 + target.Length + 1));
+            target.CopyTo(info[28..]);
+            return bytes;
+        }
+
+        const string asciiPath = @"C:\Apps\Music\app.exe";
+        Assert.Equal(
+            asciiPath,
+            WindowsInstalledAppsEnumerator.TryParseShellLinkTargetPath(BuildLink(Encoding.ASCII.GetBytes(asciiPath))));
+        Assert.Null(
+            WindowsInstalledAppsEnumerator.TryParseShellLinkTargetPath(
+                BuildLink(Encoding.Latin1.GetBytes("C:\\Apps\\M\u00FAsica\\app.exe"))));
+    }
+
+    [Fact]
+    public void PackageScanThatReachesItsCapReportsTruncation()
+    {
+        var apps = Enumerable.Range(0, 3)
+            .Select(i => new RawMsixInstalledApp($"Contoso.App{i}_8wekyb3d8bbwe", "App", $"App {i}", null))
+            .ToList();
+
+        WindowsInstalledAppsEnumerator Build(int cap) => new(
+            startMenuRoots: [],
+            msixSource: new StubMsixAppsSource(apps),
+            maxMsixPackagesToScan: cap);
+
+        Assert.True(Build(2).Enumerate().Truncated);
+        Assert.False(Build(4).Enumerate().Truncated);
+    }
+
+    [Fact]
     public void WindowsInstalledAppsEnumeratorEnforcesCooperativeBudgetAndReturnsPartialTruncatedResults()
     {
         var root = CreateTempRoot("browxai-w3b3-apps-budget");

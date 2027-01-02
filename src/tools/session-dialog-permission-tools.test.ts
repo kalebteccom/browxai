@@ -6,7 +6,7 @@
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import {
   prepareFsPickerRespondFiles,
@@ -18,6 +18,7 @@ import {
   MAX_FS_PICKER_FILES,
   MAX_FS_PICKER_QUEUE_DEPTH,
 } from "../session/fs-picker-policy.js";
+import { newEmulationState } from "../session/emulation.js";
 import type { Capability } from "../util/capabilities.js";
 import type { SessionEntry } from "../session/registry.js";
 import type { ToolResponse } from "./host.js";
@@ -38,6 +39,7 @@ function setup(opts: {
     mode: "incognito",
     permission,
     fsPicker,
+    deviceEmulation: newEmulationState(),
     session: {
       engine: "chromium",
       playwright: () => ({
@@ -355,6 +357,35 @@ describe("policy setters — atomic against unavailable Playwright context and i
     const res = body(await handlers.set_permission_policy!({ mode: "allow" }));
     expect(res.ok).toBe(false);
     expect(permission.current().mode).toBe("deny");
+  });
+
+  it("set_permission_policy forgets the grants it cleared", async () => {
+    const handlers: Record<string, Handler> = {};
+    const context = {
+      clearPermissions: vi.fn(async () => undefined),
+      grantPermissions: vi.fn(async () => undefined),
+    };
+    const permissions = new Map([["https://a.example", ["notifications"]]]);
+    const entry = {
+      id: "grants",
+      mode: "incognito",
+      permission: new PermissionPolicyState({ mode: "deny" }),
+      deviceEmulation: { permissions },
+      session: { engine: "chromium", playwright: () => ({ context }) },
+    } as unknown as SessionEntry;
+    const host = {
+      z,
+      register: (name: string, _def: unknown, handler: Handler) => {
+        handlers[name] = handler;
+      },
+      gateCheck: () => null,
+      entryFor: async () => entry,
+      workspace: { root: "/nonexistent" },
+    } as unknown as Parameters<typeof registerSessionDialogPermissionTools>[0];
+    registerSessionDialogPermissionTools(host);
+    const res = body(await handlers.set_permission_policy!({ mode: "ask-human" }));
+    expect(res.ok).toBe(true);
+    expect(permissions.size).toBe(0);
   });
 
   it("set_dialog_policy rejects non-string text for accept-prompt-with", async () => {

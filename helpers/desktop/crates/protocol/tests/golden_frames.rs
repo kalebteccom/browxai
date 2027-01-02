@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use browxai_desktop_protocol::{
-    DesktopApp, DesktopCaptureResult, DesktopHello, DesktopPlatform, DesktopTree, PermissionState,
-    RpcResponse, DESKTOP_FOCUS_MOVED, DESKTOP_HUMAN_ACTIVE, DESKTOP_POINT_NOT_IN_TARGET,
-    DESKTOP_TARGET_NOT_FRONTMOST, RPC_ERR_REFUSED,
+    DesktopApp, DesktopCaptureResult, DesktopElementPath, DesktopHello, DesktopPlatform,
+    DesktopTree, PermissionState, RpcResponse, DESKTOP_FOCUS_MOVED, DESKTOP_HUMAN_ACTIVE,
+    DESKTOP_POINT_NOT_IN_TARGET, DESKTOP_TARGET_NOT_FRONTMOST, RPC_ERR_REFUSED,
 };
 
 fn golden(name: &str) -> String {
@@ -118,4 +118,17 @@ fn decodes_refusal_goldens() {
             assert_eq!(data.get("sent").and_then(|v| v.as_u64()), Some(sent));
         }
     }
+}
+
+#[test]
+fn element_path_carries_role_and_label_when_sent() {
+    let json = r#"{"pid":1,"windowId":"7","indexPath":[0,2],"role":"button","label":"Save"}"#;
+    let path: DesktopElementPath = serde_json::from_str(json).unwrap();
+    assert_eq!(path.role.as_deref(), Some("button"));
+    assert_eq!(path.label.as_deref(), Some("Save"));
+    assert_eq!(serde_json::to_string(&path).unwrap(), json);
+
+    let bare = r#"{"pid":1,"windowId":"7","indexPath":[]}"#;
+    let path: DesktopElementPath = serde_json::from_str(bare).unwrap();
+    assert!(path.role.is_none() && path.label.is_none());
 }

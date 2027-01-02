@@ -311,6 +311,67 @@ describe("doctor client safe rewrite", () => {
     expect(afterCodex).toContain("[mcp_servers.other]");
   });
 
+  it("keeps the other settings of the browxai entry", () => {
+    const home = makeTempHome();
+    const sys = makeSys(home);
+    const entry = { command: "/new/browxai", args: ["bridge"], env: {} };
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    const before = {
+      type: "stdio",
+      command: "/old/browxai",
+      args: [],
+      env: { A: "1", PORT: 9 },
+      disabled: true,
+    };
+    writeFileSync(
+      join(home, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { browxai: before } }),
+    );
+    const json = planClientEntryUpdate("cursor", entry, sys);
+    if (json.kind !== "update") throw new Error(json.kind);
+    expect(JSON.parse(json.after)).toEqual({
+      mcpServers: { browxai: { ...before, command: "/new/browxai", args: ["bridge"] } },
+    });
+
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const codexPath = join(home, ".codex", "config.toml");
+    writeFileSync(
+      codexPath,
+      [
+        "[mcp_servers.browxai]",
+        "startup_timeout_sec = 30",
+        'command = "/old/browxai"',
+        "args = [",
+        '  "--verbose",',
+        "]",
+        'env.A = "1"',
+        'enabled_tools = ["find"]',
+        "",
+        "[mcp_servers.other]",
+        'command = "other"',
+        "",
+      ].join("\n"),
+    );
+    const toml = planClientEntryUpdate("codex", entry, sys);
+    if (toml.kind !== "update") throw new Error(toml.kind);
+    expect(toml.after).toBe(
+      [
+        "[mcp_servers.browxai]",
+        'command = "/new/browxai"',
+        'args = ["bridge"]',
+        'env = { A = "1" }',
+        "startup_timeout_sec = 30",
+        'enabled_tools = ["find"]',
+        "",
+        "[mcp_servers.other]",
+        'command = "other"',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(codexPath, toml.after);
+    expect(planClientEntryUpdate("codex", entry, sys).kind).toBe("unchanged");
+  });
+
   it("never overwrites an existing .browxai-bak across sequential applies", () => {
     const home = makeTempHome();
     const sys = makeSys(home);

@@ -58,10 +58,10 @@
 //     resolves; `oninputreport` never fires (no synthetic device traffic).
 //   - Permission-style `getDevices()` enumeration (the W3C API has a
 //     post-permission read-side: `navigator.bluetooth.getDevices()`,
-//     `navigator.usb.getDevices()`, `navigator.hid.getDevices()`). v1
-//     wraps requestDevice only; getDevices returns the native value (which
-//     is `[]` on a Chromium without any granted devices). Surfaced as
-//     deferred follow-up.
+//     `navigator.usb.getDevices()`, `navigator.hid.getDevices()`). It is
+//     wrapped and answers from the same catalog, but a device stays listed
+//     whether or not the page requested it, and the call is not recorded as
+//     a request. Permission persistence is a deferred follow-up.
 //
 // Per-action capture. Every page-side `requestDevice` call is appended to a
 // buffer with a timestamp + the API + the agent-facing outcome (`resolved`

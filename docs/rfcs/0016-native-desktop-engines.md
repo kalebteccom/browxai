@@ -379,7 +379,7 @@ Numbered for this RFC. All apply on every desktop engine.
 
 **G12. One session per app instance.** A lease keyed on the pid, from the `android-app` lease table. A second session refuses with `desktop-app-leased` and names the holder.
 
-**G13. A visible signal and a stop.** While a session holds input, the macOS helper shows a menu bar item with a Stop entry, and registers a stop shortcut (Control Option Command period, D22). The Windows helper shows a notification-area icon with Stop and keeps the capture border. Stop ends the helper's input for every session at once and the sessions refuse with `desktop-stopped-by-operator` until the operator restarts the helper. Linux has a log line only in v1.
+**G13. A visible signal and a stop.** While a session holds input, the macOS helper shows a menu bar item with a Stop entry, and registers a stop shortcut (Control Option Command period, D22). The Windows helper shows a notification-area icon with Stop and keeps the capture border. Stop ends the helper's input for every session at once and the sessions refuse with `desktop-stopped-by-operator` until the operator restarts the helper. In the Windows app the Stop ends the running helpers and does not last: a session opened later starts one again. Linux has a log line only in v1.
 
 **G14. Logging.** Every launch, attach, quit and focus is logged with the app identity. No log line carries typed text, a field value or window content.
 

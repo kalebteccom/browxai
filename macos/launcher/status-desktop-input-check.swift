@@ -3,7 +3,7 @@
 // run in CI: the human-first idle time with the helper's own events left out
 // (macos/desktop-helper/human-idle-model.swift), the mouse buttons a Stop
 // lifts (held-mouse-model.swift), resolving an element path in a
-// fake tree (ax-path-model.swift), and the checked state of a toggle
+// fake tree or by identifier (ax-path-model.swift), and the checked state of a toggle
 // (ax-toggle-model.swift), with the tree result's JSON from the helper's own
 // encoder (protocol.swift).
 
@@ -33,6 +33,8 @@ extension StatusModelCheck {
         checkHumanIdleLedger()
         checkHeldMouseLedger()
         checkElementPathResolution()
+        checkIdentifierRoute()
+        checkPartlyTypedRefusal()
         checkToggleState()
         checkMouseMoveEvent()
         checkLayoutKeyResolution()
@@ -78,10 +80,22 @@ extension StatusModelCheck {
         ledger.released("right")
         check(ledger.dragging { _ in true }?.button == "left", "mouse drag: an earlier held button drags again")
 
-        ledger.upRefused("left")
+        ledger.upRefused("left", connection: 1) { _ in false }
         check(ledger.dragging { _ in true }?.button == "left", "mouse drag: a refused up still drags while down")
         check(ledger.dragging { _ in false } == nil, "mouse drag: a refused up stops dragging once released")
         check(ledger.takeForStop().map { $0.button } == ["left"], "mouse drag: a Stop still lifts it")
+
+        var refused = HeldMouseLedger()
+        refused.pressed("left", x: 1, y: 2, connection: 1)
+        refused.pressed("right", x: 3, y: 4, connection: 1)
+        refused.upRefused("left", connection: 2) { _ in true }
+        check(refused.held.count == 2, "held mouse: another connection's refused up lifts nothing")
+        refused.upRefused("left", connection: 1) { _ in true }
+        check(refused.held.map { $0.button } == ["right"], "held mouse: a refused up lifts that button")
+        refused.upRefused("left", connection: 1) { _ in
+            check(false, "held mouse: a button that is not held is not lifted")
+            return true
+        }
 
         var ended = HeldMouseLedger()
         ended.pressed("left", x: 1, y: 2, connection: 1)
@@ -390,6 +404,33 @@ extension StatusModelCheck {
         if case .found(let node, let again) = axResolvePath(SizedTree(), root: sizedRoot, indexPath: [listedIndex], expect: want) {
             check(node.label == "Docs" && !again, "path: the resolver finds it at that index with no re-resolution")
         } else { check(false, "path: the resolver finds it at that index with no re-resolution") }
+    }
+
+    static func checkIdentifierRoute() {
+        func name(_ route: AxIdentifierRoute<String>) -> String {
+            switch route {
+            case .element(let node): return node
+            case .pathWithIdentifier: return "path with identifier"
+            case .path: return "path"
+            }
+        }
+        check(name(axIdentifierRoute(matches: ["row 1"], searchedAll: true)) == "row 1",
+              "identifier: the only element with it is the element")
+        check(name(axIdentifierRoute(matches: ["row 1", "row 2"], searchedAll: false)) == "path with identifier",
+              "identifier: rows that share one are told apart by the path")
+        check(name(axIdentifierRoute(matches: ["row 1"], searchedAll: false)) == "path with identifier",
+              "identifier: a search that ended early does not prove the only match")
+        check(name(axIdentifierRoute(matches: [], searchedAll: true)) == "path", "identifier: none left falls back to the path")
+    }
+
+    // MARK: - Typing
+
+    static func checkPartlyTypedRefusal() {
+        let refusal = HelperError(code: "desktop-secure-field", message: "refused.")
+        check(refusal.afterSending(0).sent == nil, "typing: a refusal before the first chunk has no count")
+        let partly = refusal.afterSending(32)
+        check(partly.sent == 32 && partly.code == refusal.code, "typing: a later refusal keeps its code and carries the count")
+        check(partly.message == "refused. Stopped after sending 32 characters.", "typing: the message says how much was typed")
     }
 
     // MARK: - Checked state

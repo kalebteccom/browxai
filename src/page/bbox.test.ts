@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, it, expect, vi } from "vitest";
 import type { CDPSession } from "playwright-core";
 import { locatorBoundingBox, visibleRect } from "./bbox.js";
@@ -54,18 +55,44 @@ describe("locatorBoundingBox — Playwright fallback for a bogus CDP null", () =
   });
 });
 
-describe("visibleRect releases the remote object it resolved", () => {
-  function cdpWith(answers: Record<string, () => unknown>) {
-    const calls: Array<{ method: string; params: unknown }> = [];
-    const cdp = {
-      send: async (method: string, params: unknown) => {
-        calls.push({ method, params });
-        return answers[method]?.() ?? {};
+function cdpWith(answers: Record<string, (params: unknown) => unknown>) {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const cdp = {
+    send: async (method: string, params: unknown) => {
+      calls.push({ method, params });
+      return answers[method]?.(params) ?? {};
+    },
+  } as unknown as CDPSession;
+  const released = () => calls.filter((c) => c.method === "Runtime.releaseObject");
+  return { cdp, released };
+}
+
+describe("visibleRect on a text node", () => {
+  it("takes the rect of a range over the text", async () => {
+    // A `StaticText` node resolves to a DOM text node, which has no rect method.
+    const textNode = { nodeType: 3, parentElement: null };
+    const selected: unknown[] = [];
+    const range = {
+      selectNodeContents: (n: unknown) => selected.push(n),
+      getBoundingClientRect: () => ({ left: 5, top: 6, right: 25, bottom: 16 }),
+    };
+    const { cdp } = cdpWith({
+      "DOM.resolveNode": () => ({ object: { objectId: "o1" } }),
+      "Runtime.callFunctionOn": (params) => {
+        const { functionDeclaration } = params as { functionDeclaration: string };
+        const fn = runInNewContext(`(${functionDeclaration})`, {
+          window: { innerWidth: 100, innerHeight: 100 },
+          document: { createRange: () => range },
+        }) as (this: unknown) => unknown;
+        return { result: { value: fn.call(textNode) } };
       },
-    } as unknown as CDPSession;
-    const released = () => calls.filter((c) => c.method === "Runtime.releaseObject");
-    return { cdp, released };
-  }
+    });
+    expect({ ...(await visibleRect(cdp, 7)) }).toEqual({ x: 5, y: 6, width: 20, height: 10 });
+    expect(selected).toEqual([textNode]);
+  });
+});
+
+describe("visibleRect releases the remote object it resolved", () => {
   const resolved = () => ({ object: { objectId: "o1" } });
   const rect = { x: 1, y: 2, width: 3, height: 4 };
 

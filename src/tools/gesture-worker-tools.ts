@@ -48,7 +48,7 @@ export function registerGestureWorkerTools(
   //   • `workers_list`             — enumerate live workers (Web + SW)
   //   • `worker_message_send`      — postMessage to a worker (action)
   //   • `worker_messages_read`     — drain FROM-worker messages (read)
-  //   • `sw_intercept_fetch`       — fulfil SW-handled requests (action)
+  //   • `sw_intercept_fetch`: answer the tab's requests (action)
   // Web Worker discovery uses a page-side `Worker` constructor wrapper (same
   // shape as the WS family); SW listing and messaging use Playwright's
   // `context.serviceWorkers()` and `Worker.evaluate` (Chromium-based engines
@@ -235,7 +235,7 @@ export function registerGestureWorkerTools(
       deep: true,
       byobPrecheck: ({ response }) => swInterceptPrecheck(response),
       description:
-        "Register a fetch interceptor for requests a Service Worker handles. `pattern` is a glob against the request URL (`*` is one path segment, `**` is any, as in `route` and `ws_intercept`). `response` is the canned reply `{status?, body?, contentType?, headers?}` (defaults: 200, empty body, `application/json`). It fires only when the worker's `fetch` handler runs, which separates worker-mediated traffic from page-direct traffic. Like `route`, it answers data and static requests (xhr, fetch, eventsource, image, media, font, stylesheet, texttrack, manifest); a matching document, script or worker request continues to the network unless the server has the `eval` capability, and an HTML, XHTML, SVG or JavaScript content type needs `eval` (the result's `fulfils` says which applies). Adding the same pattern again replaces the earlier entry. Per session; lost when the session closes.",
+        "Answer matching requests of this tab with a canned response. It answers requests the page makes that no Service Worker answers. A request that the page's Service Worker answers, or that the worker makes itself, is not matched. `pattern` is a glob against the request URL (`*` is one path segment, `**` is any, as in `route` and `ws_intercept`). `response` is the canned reply `{status?, body?, contentType?, headers?}` (defaults: 200, empty body, `application/json`). Like `route`, it answers data and static requests (xhr, fetch, eventsource, image, media, font, stylesheet, texttrack, manifest); a matching document, script or worker request continues to the network unless the server has the `eval` capability, and an HTML, XHTML, SVG or JavaScript content type needs `eval` (the result's `fulfils` says which applies). Adding the same pattern again replaces the earlier entry. Per session; lost when the session closes.",
       inputSchema: {
         pattern: z
           .string()

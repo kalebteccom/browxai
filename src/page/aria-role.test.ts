@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { effectiveAriaRole } from "./aria-role.js";
+import { effectiveAriaRole, locatorRole } from "./aria-role.js";
 
 describe("effectiveAriaRole", () => {
   it.each([
@@ -37,5 +37,13 @@ describe("effectiveAriaRole", () => {
     },
   ])("effectiveAriaRole: $name", ({ input, want }) => {
     expect(effectiveAriaRole(input)).toBe(want);
+  });
+});
+
+describe("locatorRole", () => {
+  it("gives Chromium's image role the name Playwright knows, and keeps the others", () => {
+    expect(locatorRole("image")).toBe("img");
+    expect(locatorRole("img")).toBe("img");
+    expect(locatorRole("button")).toBe("button");
   });
 });

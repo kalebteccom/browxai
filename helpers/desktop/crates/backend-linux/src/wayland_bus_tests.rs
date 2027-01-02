@@ -15,8 +15,8 @@ use crate::LinuxBackend;
 use super::*;
 use browxai_desktop_core::DesktopBackend;
 use browxai_desktop_protocol::{
-    DesktopElementPath, DesktopTreeBudget, TreeScope, DESKTOP_SECURE_FIELD,
-    LINUX_APP_NO_ACCESSIBILITY,
+    DesktopElementAction, DesktopElementPath, DesktopTreeBudget, DesktopWindow, NativeRect,
+    TreeScope, DESKTOP_SECURE_FIELD, LINUX_APP_NO_ACCESSIBILITY, STALE_ELEMENT,
 };
 
 const CLIENT_NAME: &str = ":1.7";
@@ -115,27 +115,16 @@ impl FakeBus {
         while let Some(msg) = self.read_message() {
             let header = msg.header();
             let member = header.member().unwrap().to_string();
-            let body = msg.body();
             let _ = self
                 .calls
                 .send(format!("{member}({})", wire_signature(&msg)));
-            let options: HashMap<String, OwnedVariant> = match member.as_str() {
+            let options = match member.as_str() {
                 "Hello" => {
                     self.send(Message::method_return(&header).build(&CLIENT_NAME));
                     continue;
                 }
-                "CreateSession" => body.deserialize().unwrap(),
-                "SelectDevices" | "SelectSources" => {
-                    let (_, options): (OwnedObjectPath, _) = body.deserialize().unwrap();
-                    options
-                }
-                "Start" => {
-                    let (_, _, options): (OwnedObjectPath, String, _) = body.deserialize().unwrap();
-                    options
-                }
-                "Screenshot" => {
-                    let (_, options): (String, _) = body.deserialize().unwrap();
-                    options
+                "CreateSession" | "SelectDevices" | "SelectSources" | "Start" | "Screenshot" => {
+                    request_options(&member, &msg)
                 }
                 "GetIdletime" if portal == Portal::Respond(0) => {
                     self.send(Message::method_return(&header).build(&1234u64));
@@ -173,6 +162,26 @@ impl FakeBus {
                 Portal::Disconnect => return,
                 _ => {}
             }
+        }
+    }
+}
+
+/// The options a portal request carries.
+fn request_options(member: &str, msg: &Message) -> HashMap<String, OwnedVariant> {
+    let body = msg.body();
+    match member {
+        "CreateSession" => body.deserialize().unwrap(),
+        "SelectDevices" | "SelectSources" => {
+            let (_, options): (OwnedObjectPath, _) = body.deserialize().unwrap();
+            options
+        }
+        "Start" => {
+            let (_, _, options): (OwnedObjectPath, String, _) = body.deserialize().unwrap();
+            options
+        }
+        _ => {
+            let (_, options): (String, _) = body.deserialize().unwrap();
+            options
         }
     }
 }
@@ -581,6 +590,8 @@ fn refuses_to_set_the_value_of_an_element_with_an_unreadable_role() {
         window_id: WINDOW_ID.into(),
         index_path: Vec::new(),
         identifier: None,
+        role: None,
+        label: None,
     };
     let (client, seen) = stalled_app("Silent");
     let err = client.set_value(&path, "text", &[]).unwrap_err();
@@ -592,3 +603,221 @@ fn refuses_to_set_the_value_of_an_element_with_an_unreadable_role() {
     assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY);
     assert_eq!(calls_of(&seen, "SetTextContents").0, 0);
 }
+
+struct FakeNode {
+    path: &'static str,
+    /// `None` answers `GetRole` with an error.
+    role: Option<u32>,
+    role_name: &'static str,
+    name: &'static str,
+    active: bool,
+    width: i32,
+    children: Vec<&'static str>,
+}
+
+fn node(path: &'static str, role_name: &'static str, name: &'static str) -> FakeNode {
+    FakeNode {
+        path,
+        role: Some(0),
+        role_name,
+        name,
+        active: false,
+        width: 80,
+        children: Vec::new(),
+    }
+}
+
+/// One application whose `/app` root and elements are `nodes`. The receiver gets the
+/// path of every element that was acted on or written to.
+fn app_with(nodes: Vec<FakeNode>) -> (AtSpiClient, mpsc::Receiver<String>) {
+    app_of(APP_PID, nodes)
+}
+
+/// `app_with` for a process. Every point of it is in `/win`.
+fn app_of(pid: u32, nodes: Vec<FakeNode>) -> (AtSpiClient, mpsc::Receiver<String>) {
+    let (acted, seen) = mpsc::channel();
+    let (conn, _) = scripted(move |member, msg| {
+        let header = msg.header();
+        let path = header.path().unwrap().to_string();
+        let refs = |paths: &[&str]| -> Vec<(&'static str, OwnedObjectPath)> {
+            paths
+                .iter()
+                .map(|path| (APP_BUS, OwnedObjectPath::try_from(*path).unwrap()))
+                .collect()
+        };
+        let reply = Message::method_return(&header);
+        if member == "GetConnectionUnixProcessID" {
+            return Some(reply.build(&pid));
+        }
+        if path.ends_with("/root") {
+            return Some(reply.build(&refs(&["/app"])));
+        }
+        let node = nodes.iter().find(|node| node.path == path).unwrap();
+        let answer = match member {
+            "GetChildren" => reply.build(&refs(&node.children)),
+            "GetRole" if node.role.is_some() => reply.build(&node.role.unwrap()),
+            "GetRoleName" => reply.build(&node.role_name),
+            "GetState" => {
+                let active = if node.active { 1u32 << 1 } else { 0 };
+                reply.build(&vec![(1u32 << 30) | active, 0])
+            }
+            "GetExtents" => reply.build(&(0i32, 0i32, node.width, 20i32)),
+            "GetAccessibleAtPoint" => {
+                reply.build(&(APP_BUS, OwnedObjectPath::try_from("/win").unwrap()))
+            }
+            "GetActions" => reply.build(&vec![("click", "", "")]),
+            "Get" => {
+                let (_, prop): (String, String) = msg.body().deserialize().unwrap();
+                let text = if prop == "Name" { node.name } else { "" };
+                reply.build(&Variant::from(text))
+            }
+            "DoAction" | "SetTextContents" => {
+                let _ = acted.send(path);
+                reply.build(&true)
+            }
+            _ => {
+                let name = "org.freedesktop.DBus.Error.UnknownMethod";
+                Message::error(&header, name).build(&"unsupported")
+            }
+        };
+        Some(answer)
+    });
+    (AtSpiClient::over(conn), seen)
+}
+
+fn element(window_id: &str, index_path: &[u32], role: &str, label: &str) -> DesktopElementPath {
+    DesktopElementPath {
+        pid: APP_PID,
+        window_id: window_id.into(),
+        index_path: index_path.to_vec(),
+        identifier: None,
+        role: Some(role.into()),
+        label: Some(label.into()),
+    }
+}
+
+#[test]
+fn a_path_counts_the_children_a_snapshot_lists() {
+    let (client, acted) = app_with(vec![
+        FakeNode {
+            children: vec!["/win"],
+            ..node("/app", "application", "App")
+        },
+        FakeNode {
+            children: vec!["/hidden", "/save", "/delete"],
+            ..node("/win", "frame", "Window")
+        },
+        FakeNode {
+            width: 0,
+            ..node("/hidden", "push button", "Hidden")
+        },
+        node("/save", "push button", "Save"),
+        node("/delete", "push button", "Delete"),
+    ]);
+    let tree = client
+        .tree(APP_PID, WINDOW_ID, &window_budget(), &[])
+        .unwrap();
+    assert_eq!(tree.root.children[1].label.as_deref(), Some("Delete"));
+
+    let press = DesktopElementAction::Press;
+    let path = element(WINDOW_ID, &[1], "push button", "Delete");
+    client.act(&path, press, &[]).unwrap();
+    assert_eq!(acted.try_recv().unwrap(), "/delete");
+
+    for (index, role, label) in [
+        (0, "push button", "Delete"),
+        (1, "label", "Delete"),
+        (2, "push button", "Delete"),
+    ] {
+        let path = element(WINDOW_ID, &[index], role, label);
+        let err = client.act(&path, press, &[]).unwrap_err();
+        assert_eq!(err.code, STALE_ELEMENT, "{index} {role}");
+    }
+    assert!(acted.try_recv().is_err());
+}
+
+#[test]
+fn a_field_that_is_or_may_be_a_password_is_secure() {
+    // Qt and GTK 4 tell it by number. Without the number a text entry may be one.
+    for (role_name, role) in [
+        ("text", Some(40)),
+        ("text box", Some(40)),
+        ("text", None),
+        ("text box", None),
+        ("entry", None),
+    ] {
+        let (client, acted) = app_with(vec![
+            FakeNode {
+                children: vec!["/win"],
+                ..node("/app", "application", "App")
+            },
+            FakeNode {
+                children: vec!["/secret"],
+                ..node("/win", "frame", "Window")
+            },
+            FakeNode {
+                role,
+                ..node("/secret", role_name, "Secret")
+            },
+        ]);
+        let tree = client
+            .tree(APP_PID, WINDOW_ID, &window_budget(), &[])
+            .unwrap();
+        let secret = &tree.root.children[0];
+        assert!(secret.secure, "{role_name}");
+        assert_eq!(secret.role, "password text");
+        assert_eq!(secret.value.as_deref(), Some("<secure>"));
+
+        let path = element(WINDOW_ID, &[0], "password text", "Secret");
+        let err = client.set_value(&path, "text", &[]).unwrap_err();
+        assert_eq!(err.code, DESKTOP_SECURE_FIELD);
+        assert!(acted.try_recv().is_err());
+    }
+}
+
+#[test]
+fn an_x11_window_is_found_among_windows_with_its_title() {
+    let (client, acted) = app_with(vec![
+        FakeNode {
+            children: vec!["/one", "/two"],
+            ..node("/app", "application", "App")
+        },
+        FakeNode {
+            children: vec!["/one/ok"],
+            ..node("/one", "frame", "Untitled")
+        },
+        FakeNode {
+            active: true,
+            children: vec!["/two/ok"],
+            ..node("/two", "frame", "Untitled")
+        },
+        node("/one/ok", "push button", "OK"),
+        node("/two/ok", "push button", "OK"),
+    ]);
+    let window = |id: &str, focused| DesktopWindow {
+        window_id: id.into(),
+        pid: APP_PID,
+        title: "Untitled".into(),
+        frame: NativeRect {
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 20.0,
+        },
+        on_screen: true,
+        focused,
+        minimized: false,
+    };
+    let windows = [window("100", false), window("200", true)];
+    for (id, pressed) in [("200", "/two/ok"), ("100", "/one/ok")] {
+        let path = element(id, &[0], "push button", "OK");
+        client
+            .act(&path, DesktopElementAction::Press, &windows)
+            .unwrap();
+        assert_eq!(acted.try_recv().unwrap(), pressed);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[path = "backend_bus_tests.rs"]
+mod backend;

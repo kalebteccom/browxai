@@ -17,9 +17,9 @@
 //     `ingestPageMessages` moves them into the ring here.
 //   • Fetch interception stays on CDP: `Target.setAutoAttach` +
 //     `ServiceWorker.enable` on the top-level session, then `Fetch.enable` and
-//     `Fetch.fulfillRequest` with the canned response. The intercept fires ONLY
-//     when the SW's fetch handler actually runs — i.e. the SW chose to intercept
-//     this URL — which is the right semantic.
+//     `Fetch.fulfillRequest` with the canned response. `Fetch.enable` is on the
+//     page's session, so a match is answered when no SW answers it. A request
+//     that a SW answers, and one the SW makes itself, are not paused there.
 //
 // `WorkersSwChannel` owns the stable `sw-*` id index (keyed by script URL, so a
 // message and a listing of the same SW agree), the SW attachment map and active
@@ -241,9 +241,13 @@ export class WorkersSwChannel {
       return;
     }
     const r = hit.response;
+    const given = Object.entries(r.headers ?? {});
+    const isType = ([name]: [string, string]) => name.toLowerCase() === "content-type";
+    // One content type per response: `contentType`, else the one in `headers`.
+    const contentType = r.contentType ?? given.find(isType)?.[1] ?? "application/json";
     const headers = [
-      { name: "content-type", value: r.contentType ?? "application/json" },
-      ...Object.entries(r.headers ?? {}).map(([name, value]) => ({ name, value })),
+      { name: "content-type", value: contentType },
+      ...given.filter((h) => !isType(h)).map(([name, value]) => ({ name, value })),
     ];
     await cdp
       .send("Fetch.fulfillRequest", {

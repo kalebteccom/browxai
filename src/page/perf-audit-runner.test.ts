@@ -216,3 +216,40 @@ describe("runPerfAudit", () => {
     }
   });
 });
+
+describe("runPerfAudit while a coverage run is on", () => {
+  it("leaves that run alone and says unused code was not checked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "browx-audit-coverage-"));
+    try {
+      const { cdp, sent } = fakeCdp(() => undefined);
+      const r = await runPerfAudit(cdp, dir, "s", { durationMs: 1, coverageInUse: true });
+      expect(sent.filter((m) => /^(Profiler|CSS)\./.test(m))).toEqual([]);
+      expect(r.evidence.coveragePath).toBeUndefined();
+      expect(r.report.warnings).toEqual([expect.stringContaining("Call `coverage_stop` first")]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the audit's trace categories", () => {
+  it("include the one that puts a script stack on a forced layout", async () => {
+    let params: unknown;
+    const { cdp } = fakeCdp(() => undefined);
+    const send = cdp.send.bind(cdp) as (m: string, p?: unknown) => Promise<unknown>;
+    Object.assign(cdp, {
+      send: (m: string, p?: unknown) => {
+        if (m === "Tracing.start") params = p;
+        return send(m, p);
+      },
+    });
+    await collectAuditData(cdp, 1);
+    expect(params).toMatchObject({
+      traceConfig: {
+        includedCategories: expect.arrayContaining([
+          "disabled-by-default-devtools.timeline.stack",
+        ]) as unknown,
+      },
+    });
+  });
+});

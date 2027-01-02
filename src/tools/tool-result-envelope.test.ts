@@ -37,6 +37,7 @@ import { registerDeepDeterminismTools } from "./deep-determinism-tools.js";
 import { registerExtensionsTools } from "./extensions-tools.js";
 import { registerSecretsCaptchaTools } from "./secrets-captcha-tools.js";
 import { registerSessionDialogPermissionTools } from "./session-dialog-permission-tools.js";
+import { newEmulationState } from "../session/emulation.js";
 import { PermissionPolicyState } from "../session/permission-policy.js";
 import { FsPickerPolicyState } from "../session/fs-picker-policy.js";
 import type { ToolResponse } from "./host.js";
@@ -502,6 +503,7 @@ describe("dialog, permission and picker policy tools", () => {
       ...noBrowser,
       session: pageWithContext,
       permission: new PermissionPolicyState({ mode: "raise" } as never),
+      deviceEmulation: newEmulationState(),
     });
     const text = textOf(await h.set_permission_policy!({ mode: "allow" }));
     const { policy } = JSON.parse(text) as { policy: { mode: string } };

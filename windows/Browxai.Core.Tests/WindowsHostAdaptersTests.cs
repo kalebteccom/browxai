@@ -760,6 +760,8 @@ public sealed class WindowsHostAdaptersTests
         var xml = StartupRegistration.BuildLeastPrivilegeTaskXml(taskBackend.RegisteredSpec, SampleSid);
         Assert.Contains("<RunLevel>LeastPrivilege</RunLevel>", xml);
         Assert.DoesNotContain("HighestAvailable", xml);
+        Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml);
+        Assert.Contains("<Priority>5</Priority>", xml);
         Assert.DoesNotContain("cmd.exe", xml, StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith("schtasks.exe", StartupRegistration.ResolveAbsoluteSchtasksPath(@"C:\Windows"), StringComparison.OrdinalIgnoreCase);
 

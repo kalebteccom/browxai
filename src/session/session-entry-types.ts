@@ -30,6 +30,7 @@ import type { RegionRegistry } from "../page/regions.js";
 import type { EmulationRegistry } from "../page/emulation.js";
 import type { ClockRegistry } from "../page/clock.js";
 import type { SeededRandomRegistry } from "../page/seed-random.js";
+import type { SessionPopups } from "./session-popups.js";
 import type { PerfTracingState } from "../page/perf.js";
 import type { CoverageTrackerState } from "../page/coverage.js";
 import type { WedgeTracker } from "./wedge.js";
@@ -227,6 +228,9 @@ export interface SessionEmulationRole {
    *  are deterministic. Per-session; `crypto.randomUUID` /
    *  `crypto.getRandomValues` NOT touched in MVP. */
   seededRandom: SeededRandomRegistry;
+  /** The open popups of an attached session, set when its context is wired. Absent
+   *  on a session with a context of its own, where the context covers every tab. */
+  popups?: SessionPopups;
 }
 
 /** Deep role — the CDP-deep tracing/coverage state the `perf_*` / `coverage_*`

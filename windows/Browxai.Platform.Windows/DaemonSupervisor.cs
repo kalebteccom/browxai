@@ -64,7 +64,14 @@ public sealed record DaemonLaunchOutcome(
     DaemonSettingsHandoff? Handoff = null,
     IReadOnlyList<string>? HandoffLogs = null,
     string? ErrorCode = null,
-    string? SanitizedUserMessage = null);
+    string? SanitizedUserMessage = null)
+{
+    public DaemonStartResult Result => Ok
+        ? DaemonStartResult.Started
+        : string.Equals(ErrorCode, DaemonSupervisor.StartCancelledCode, StringComparison.Ordinal)
+            ? DaemonStartResult.Cancelled
+            : DaemonStartResult.Failed;
+}
 
 public sealed record HelperStopOutcome(
     bool Stopped,
@@ -108,6 +115,15 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public const string ConfigReadOnlyEnvKey = "BROWX_CONFIG_READONLY";
     public const string DesktopHelperPipeEnvKey = "BROWX_DESKTOP_HELPER_PIPE";
     public const string DesktopStoppedByOperatorCode = "desktop-stopped-by-operator";
+    /// <summary>A stop was requested while the daemon was still starting. Nothing was launched.</summary>
+    public const string StartCancelledCode = "daemon-start-cancelled";
+    public const string DesktopHelperNotAttachedCode = "desktop-helper-not-attached";
+    public const string DesktopHelperStopFailedCode = "desktop-helper-stop-failed";
+
+    private const int MaxHelperStopRounds = 3;
+    private static readonly TimeSpan HelperPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan HelperReleaseWait = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan HelperTerminateWait = TimeSpan.FromMilliseconds(500);
 
     private static readonly HashSet<string> ExtraAllowedInheritedForHandoff = BuildAllowedInheritedEnvKeys();
 
@@ -129,12 +145,23 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     private readonly Action<string, byte[], string> _writePrivateFile;
     private readonly Func<string, string, (DaemonSettingsState State, string? LastWriteIso)> _readSettingsFile;
     private readonly AppStrings _strings;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private CancellationTokenSource _startsBeforeNextStop = new();
 
     private StagedHelperBinary? _stagedHelper;
     private JobObjectHandle? _jobObject;
     private OperatorPipeServer? _operatorServer;
     private ISupervisedProcess? _daemonProcess;
+
+    // Guards the helper fields below. HelperStateChanged is raised under it so updates keep their order.
+    private readonly object _helperGate = new();
+    private readonly IDesktopHelperJobScanner _helperScanner;
+    private readonly List<IDesktopHelperJobProcess> _trackedHelpers = [];
+    private HelperWatch? _helperWatch;
     private ISupervisedProcess? _desktopHelperProcess;
+    private string? _desktopHelperVersion;
+
     private int _disposed;
 
     public DaemonRuntimeState DaemonState { get; private set; } = DaemonRuntimeState.Stopped;
@@ -147,6 +174,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public IReadOnlyList<string> LastEnforcedPermaban { get; private set; } = [];
 
     public event Action<DaemonRuntimeState>? DaemonStateChanged;
+
+    /// <summary>Raised on a background thread while an internal lock is held, so handlers must not block.</summary>
     public event Action<DesktopHelperRuntimeState>? HelperStateChanged;
 
     public DaemonSupervisor(
@@ -157,7 +186,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         Func<string>? getUserSid = null,
         Action<string, byte[], string>? writePrivateFile = null,
         Func<string, string, (DaemonSettingsState State, string? LastWriteIso)>? readSettingsFile = null,
-        AppStrings? strings = null)
+        AppStrings? strings = null,
+        IDesktopHelperJobScanner? helperScanner = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
@@ -169,8 +199,9 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         _writePrivateFile = writePrivateFile ?? DefaultWritePrivateFile;
         _readSettingsFile = readSettingsFile ?? ((p, sid) => ReadSettingsFileWithPlatform(p, sid, _effectiveWindowsSelf));
         _strings = strings ?? AppStrings.EnglishFallback;
+        _helperScanner = helperScanner ?? DesktopHelperJobScanner.Instance;
 
-        var inherited = config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inherited = ResolveInheritedEnvironment();
         IsConfigReadOnly = inherited.TryGetValue(ConfigReadOnlyEnvKey, out var ro) && !string.IsNullOrWhiteSpace(ro);
     }
 
@@ -181,6 +212,35 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public async Task<DaemonLaunchOutcome> StartDaemonAsync(CancellationToken ct = default)
     {
         ThrowIfDisposed();
+        var stopRequested = Volatile.Read(ref _startsBeforeNextStop).Token;
+        using var startCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token, stopRequested);
+        try
+        {
+            await _lifecycleLock.WaitAsync(startCts.Token).ConfigureAwait(false);
+            try
+            {
+                ThrowIfDisposed();
+                return await StartDaemonCoreAsync(startCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _lifecycleLock.Release();
+            }
+        }
+        catch (OperationCanceledException) when (stopRequested.IsCancellationRequested
+            && !ct.IsCancellationRequested
+            && !_disposeCts.IsCancellationRequested)
+        {
+            return new DaemonLaunchOutcome(
+                Ok: false,
+                RuntimeState: DaemonState,
+                ErrorCode: StartCancelledCode,
+                SanitizedUserMessage: HostStringRenderer.FormatInvalidSettingsProposal(_strings, StartCancelledCode));
+        }
+    }
+
+    private async Task<DaemonLaunchOutcome> StartDaemonCoreAsync(CancellationToken ct)
+    {
         if (_daemonProcess is not null && !_daemonProcess.HasExited)
         {
             return new DaemonLaunchOutcome(true, DaemonState, ActiveDaemonPipeName, ActiveOperatorPipeName);
@@ -222,7 +282,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var settingsPath = Path.Combine(_config.StateDirectory, "daemon-settings.json");
         var (settingsState, settingsLastWriteIso) = _readSettingsFile(settingsPath, userSid);
 
-        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inheritedEnv = ResolveInheritedEnvironment();
         var sealClient = new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
         var sealOutcome = await sealClient.ReadSealAsync(ct).ConfigureAwait(false);
         HelperSealStatusOutcome? sealStatus = null;
@@ -312,7 +372,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                         Token: operatorToken,
                         RequireExpectedDaemonPidBeforeVerify: true,
                         WindowsSelfIdentity: _effectiveWindowsSelf,
-                        PipeNameOverride: operatorPipe));
+                        PipeNameOverride: operatorPipe,
+                        SupervisorJob: _jobObject));
                 }
             }
 
@@ -352,6 +413,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             }
 
             proc.Exited += OnDaemonProcessExited;
+            proc.Exited += _ => EndHelperWatch(proc);
+            StartHelperWatch(proc);
 
             // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction, sealKeyStrength & sealKeyAclPosture (S9).
             var effectiveRecord = DaemonEffectiveRecordModel.Build(
@@ -374,6 +437,19 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
             UpdateDaemonState(DaemonRuntimeState.Running(proc.Pid > 0 ? proc.Pid : null));
 
+            // The process can exit before its Exited handler is attached or while the record is written.
+            if (proc.HasExited)
+            {
+                var exitedCode = $"daemon-exited-{proc.ExitCode ?? 0}";
+                await StopDaemonCoreAsync().ConfigureAwait(false);
+                UpdateDaemonState(DaemonRuntimeState.Error(exitedCode));
+                return new DaemonLaunchOutcome(
+                    Ok: false,
+                    RuntimeState: DaemonState,
+                    ErrorCode: exitedCode,
+                    SanitizedUserMessage: HostStringRenderer.FormatInvalidSettingsProposal(_strings, exitedCode));
+            }
+
             return new DaemonLaunchOutcome(
                 Ok: true,
                 RuntimeState: DaemonState,
@@ -386,7 +462,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         catch (Exception)
         {
             const string errCode = "daemon-launch-failed";
-            await StopDaemonAsync().ConfigureAwait(false);
+            await StopDaemonCoreAsync().ConfigureAwait(false);
             UpdateDaemonState(DaemonRuntimeState.Error(errCode));
             return new DaemonLaunchOutcome(
                 Ok: false,
@@ -402,10 +478,26 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Stop the managed daemon, close the operator pipe, and release the Job Object
-    /// so zero orphan child processes remain (S12).
+    /// so zero orphan child processes remain (S12). Cancels every start requested before it.
     /// </summary>
     public async Task StopDaemonAsync()
     {
+        Interlocked.Exchange(ref _startsBeforeNextStop, new CancellationTokenSource()).Cancel();
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopDaemonCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopDaemonCoreAsync()
+    {
+        // Before the daemon and its job end, so a helper can still release what it holds.
+        await Task.Run(() => EndHelperWatch()).ConfigureAwait(false);
         if (_daemonProcess is { } proc)
         {
             proc.Exited -= OnDaemonProcessExited;
@@ -452,38 +544,253 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public void AttachDesktopHelperProcess(ISupervisedProcess helperProcess, string helperVersion)
     {
         ArgumentNullException.ThrowIfNull(helperProcess);
-        _desktopHelperProcess = helperProcess;
-        helperProcess.Exited += OnDesktopHelperProcessExited;
         var cleanVer = OperatorPromptModel.SanitizeOneLine(helperVersion, 32);
-        UpdateHelperState(DesktopHelperRuntimeState.Running(string.IsNullOrEmpty(cleanVer) ? "0.1.0" : cleanVer));
+        lock (_helperGate)
+        {
+            if (_desktopHelperProcess is { } previous)
+            {
+                previous.Exited -= OnDesktopHelperProcessExited;
+            }
+            _desktopHelperProcess = helperProcess;
+            _desktopHelperVersion = string.IsNullOrEmpty(cleanVer) ? null : cleanVer;
+            helperProcess.Exited += OnDesktopHelperProcessExited;
+            RefreshHelperStateLocked();
+        }
     }
 
     /// <summary>
-    /// RFC 0016 G13 one-click operator Stop kill-switch for the desktop helper
-    /// (<c>desktop-stopped-by-operator</c>).
+    /// RFC 0016 G13 one-click operator Stop kill-switch for every desktop helper the daemon started
+    /// (<c>desktop-stopped-by-operator</c>). Each helper's relay ends first, so the helper can release held
+    /// mouse buttons and exit; helpers that stay are terminated. Can block for up to about 3 seconds, so call it
+    /// off the UI thread.
     /// </summary>
     public HelperStopOutcome StopDesktopHelper()
     {
-        var proc = _desktopHelperProcess;
-        _desktopHelperProcess = null;
-        if (proc is not null)
+        lock (_helperGate)
         {
-            proc.Exited -= OnDesktopHelperProcessExited;
+            var attached = _desktopHelperProcess;
+            var found = EndTrackedHelpersLocked() || attached is not null;
+
+            if (attached is not null)
+            {
+                _desktopHelperProcess = null;
+                _desktopHelperVersion = null;
+                attached.Exited -= OnDesktopHelperProcessExited;
+                try
+                {
+                    if (!attached.HasExited)
+                    {
+                        attached.Terminate();
+                    }
+                }
+                catch
+                {
+                    // Ignore if already exited.
+                }
+                attached.Dispose();
+            }
+
+            RefreshHelperStateLocked();
+            if (!found)
+            {
+                return new HelperStopOutcome(false, HelperState, DesktopHelperNotAttachedCode);
+            }
+            return _trackedHelpers.Count == 0
+                ? new HelperStopOutcome(true, HelperState, DesktopStoppedByOperatorCode)
+                : new HelperStopOutcome(false, HelperState, DesktopHelperStopFailedCode);
+        }
+    }
+
+    private void StartHelperWatch(ISupervisedProcess daemon)
+    {
+        lock (_helperGate)
+        {
+            StopHelperWatchLocked();
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+            _helperWatch = new HelperWatch(daemon, _jobObject, OnHelperWatchTick);
+            _helperWatch.ScheduleNext();
+        }
+    }
+
+    /// <summary>
+    /// Ends the helpers of the daemon and then its watch. With a daemon given, only when the watch belongs
+    /// to it. Can block for up to about 3 seconds, so call it off the UI thread.
+    /// </summary>
+    private void EndHelperWatch(ISupervisedProcess? daemon = null)
+    {
+        lock (_helperGate)
+        {
+            if (_helperWatch is null || (daemon is not null && !ReferenceEquals(_helperWatch.Daemon, daemon)))
+            {
+                return;
+            }
             try
             {
-                if (!proc.HasExited)
-                {
-                    proc.Terminate();
-                }
+                EndTrackedHelpersLocked();
             }
             catch
             {
-                // Ignore if already exited.
+                // The job object ends whatever is left.
             }
-            proc.Dispose();
+            StopHelperWatchLocked();
+            RefreshHelperStateLocked();
         }
-        UpdateHelperState(DesktopHelperRuntimeState.Off);
-        return new HelperStopOutcome(true, HelperState, DesktopStoppedByOperatorCode);
+    }
+
+    /// <summary>
+    /// Ends every helper the daemon started, relay first. Looks before each round, so a helper started
+    /// since the last poll or during a round is ended too. Returns whether there was one.
+    /// </summary>
+    private bool EndTrackedHelpersLocked()
+    {
+        var found = false;
+        for (var round = 0; round < MaxHelperStopRounds; round++)
+        {
+            var relays = ScanHelpersLocked();
+            foreach (var relay in relays)
+            {
+                if (_trackedHelpers.Exists(h => string.Equals(h.PipeName, relay.PipeName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    relay.Terminate();
+                }
+                relay.Dispose();
+            }
+            if (_trackedHelpers.Count == 0)
+            {
+                break;
+            }
+
+            found = true;
+            WaitForTrackedHelpersToExitLocked(HelperReleaseWait);
+            foreach (var helper in _trackedHelpers)
+            {
+                helper.Terminate();
+            }
+            WaitForTrackedHelpersToExitLocked(HelperTerminateWait);
+            if (_trackedHelpers.Count > 0)
+            {
+                // A helper that does not end would only hold up another round.
+                break;
+            }
+        }
+        return found;
+    }
+
+    private void StopHelperWatchLocked()
+    {
+        _helperWatch?.Dispose();
+        _helperWatch = null;
+        foreach (var helper in _trackedHelpers)
+        {
+            helper.Dispose();
+        }
+        _trackedHelpers.Clear();
+    }
+
+    private void OnHelperWatchTick(HelperWatch watch)
+    {
+        // Takes only the helper gate. A daemon stop holds the lifecycle lock while it waits for this gate.
+        lock (_helperGate)
+        {
+            if (!ReferenceEquals(_helperWatch, watch))
+            {
+                return;
+            }
+            try
+            {
+                PollDesktopHelpers();
+            }
+            catch
+            {
+                // Keep the last known state. The next poll tries again.
+            }
+            if (ReferenceEquals(_helperWatch, watch))
+            {
+                watch.ScheduleNext();
+            }
+        }
+    }
+
+    /// <summary>One pass of the watch: picks up new helpers and drops the ones that have exited.</summary>
+    internal void PollDesktopHelpers()
+    {
+        lock (_helperGate)
+        {
+            if (_helperWatch is null)
+            {
+                return;
+            }
+            foreach (var relay in ScanHelpersLocked())
+            {
+                relay.Dispose();
+            }
+            RefreshHelperStateLocked();
+        }
+    }
+
+    /// <summary>Tracks newly found helpers and returns the relays, which the caller disposes.</summary>
+    private List<IDesktopHelperJobProcess> ScanHelpersLocked()
+    {
+        var relays = new List<IDesktopHelperJobProcess>();
+        if (_helperWatch is { } watch)
+        {
+            // An open handle keeps a tracked helper's PID from being reused, so it can be skipped by PID.
+            var heldPids = _trackedHelpers.Select(h => h.Pid).ToHashSet();
+            foreach (var process in _helperScanner.Scan(watch.Job, watch.DaemonPid, watch.DaemonStartTime100ns, heldPids))
+            {
+                if (process.Role == DesktopHelperJobRole.PipeRelay)
+                {
+                    relays.Add(process);
+                }
+                else
+                {
+                    _trackedHelpers.Add(process);
+                }
+            }
+        }
+        DropExitedHelpersLocked();
+        return relays;
+    }
+
+    private void DropExitedHelpersLocked()
+    {
+        for (var i = _trackedHelpers.Count - 1; i >= 0; i--)
+        {
+            if (_trackedHelpers[i].HasExited)
+            {
+                _trackedHelpers[i].Dispose();
+                _trackedHelpers.RemoveAt(i);
+            }
+        }
+    }
+
+    private void WaitForTrackedHelpersToExitLocked(TimeSpan limit)
+    {
+        var deadline = Environment.TickCount64 + (long)limit.TotalMilliseconds;
+        DropExitedHelpersLocked();
+        while (_trackedHelpers.Count > 0 && Environment.TickCount64 < deadline)
+        {
+            Thread.Sleep(20);
+            DropExitedHelpersLocked();
+        }
+    }
+
+    /// <summary>
+    /// Running while any helper is alive, otherwise Off. The daemon ends a helper by killing it, so an
+    /// exit code says nothing about a failure. The version is known only for an attached helper.
+    /// </summary>
+    private void RefreshHelperStateLocked()
+    {
+        var next = _desktopHelperProcess is not null || _trackedHelpers.Count > 0
+            ? new DesktopHelperRuntimeState(DesktopHelperStatus.Running, Version: _desktopHelperVersion)
+            : DesktopHelperRuntimeState.Off;
+        if (next != HelperState)
+        {
+            UpdateHelperState(next);
+        }
     }
 
     /// <summary>
@@ -502,7 +809,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         {
             return null;
         }
-        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inheritedEnv = ResolveInheritedEnvironment();
         return new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
     }
 
@@ -527,14 +834,18 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     private void OnDesktopHelperProcessExited(int exitCode)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        lock (_helperGate)
         {
-            return;
+            if (Volatile.Read(ref _disposed) != 0 || _desktopHelperProcess is not { HasExited: true } helper)
+            {
+                return;
+            }
+            helper.Exited -= OnDesktopHelperProcessExited;
+            _desktopHelperProcess = null;
+            _desktopHelperVersion = null;
+            helper.Dispose();
+            RefreshHelperStateLocked();
         }
-        var next = exitCode == 0
-            ? DesktopHelperRuntimeState.Off
-            : DesktopHelperRuntimeState.Unreachable($"helper-exited-{exitCode}");
-        UpdateHelperState(next);
     }
 
     private void UpdateDaemonState(DaemonRuntimeState state)
@@ -711,18 +1022,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private static Dictionary<string, string> SnapshotProcessEnvironment()
-    {
-        var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string k && entry.Value is string v)
-            {
-                env[k] = v;
-            }
-        }
-        return env;
-    }
+    private Dictionary<string, string> ResolveInheritedEnvironment() =>
+        _config.InheritedEnvironment is { } configured
+            ? InheritedBrowxEnvironment.Normalize(configured)
+            : InheritedBrowxEnvironment.Snapshot();
 
     private void ThrowIfDisposed()
     {
@@ -738,7 +1041,9 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         {
             return;
         }
-        StopDesktopHelper();
+        // A start in progress gives up here, so the stop below does not wait for it to finish.
+        _disposeCts.Cancel();
+        await Task.Run(() => StopDesktopHelper()).ConfigureAwait(false);
         await StopDaemonAsync().ConfigureAwait(false);
         var stagedHelper = Interlocked.Exchange(ref _stagedHelper, null);
         stagedHelper?.Dispose();
@@ -756,6 +1061,30 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             return;
         }
         DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    /// <summary>One daemon's helper watch. The timer fires once per schedule, so passes never overlap.</summary>
+    private sealed class HelperWatch : IDisposable
+    {
+        private readonly Timer _timer;
+
+        public HelperWatch(ISupervisedProcess daemon, JobObjectHandle? job, Action<HelperWatch> onTick)
+        {
+            Daemon = daemon;
+            DaemonPid = daemon.Pid;
+            DaemonStartTime100ns = daemon.CreationTime100ns;
+            Job = job;
+            _timer = new Timer(_ => onTick(this), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        public ISupervisedProcess Daemon { get; }
+        public int DaemonPid { get; }
+        public ulong? DaemonStartTime100ns { get; }
+        public JobObjectHandle? Job { get; }
+
+        public void ScheduleNext() => _timer.Change(HelperPollInterval, Timeout.InfiniteTimeSpan);
+
+        public void Dispose() => _timer.Dispose();
     }
 }
 

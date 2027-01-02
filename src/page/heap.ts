@@ -76,6 +76,20 @@ function heapOverLimitError(
   );
 }
 
+/** The snapshot stream running on each CDP session. */
+const streamOf = new WeakMap<CDPSession, Promise<unknown>>();
+
+/** Run `take` once the session's earlier snapshot has stopped streaming. Chunk
+ *  events carry no id, so two snapshots at once would each collect both. */
+function afterEarlierStream<T>(cdp: CDPSession, take: () => Promise<T>): Promise<T> {
+  const run = (streamOf.get(cdp) ?? Promise.resolve()).then(take);
+  streamOf.set(
+    cdp,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
 /** Take a V8 heap snapshot on `cdp` and hand the joined JSON string to
  *  `consume` while holding the global capture budget through both the chunk
  *  join (counted as an extra 1x reservation) and the consumer (disk write).
@@ -102,20 +116,22 @@ export async function captureHeapSnapshot<T>(
     bytes += n;
     chunks.push(e.chunk);
   };
-  cdp.on("HeapProfiler.addHeapSnapshotChunk", onChunk);
-  let sendFailed = false;
-  try {
-    // `reportProgress:false`: we do not need progress events, just the
-    // chunks. `captureNumericValue` is omitted; the default snapshot covers
-    // what a retainer query needs (we do not read primitive values).
-    await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
-  } catch (err) {
-    sendFailed = true;
-    throw err;
-  } finally {
-    cdp.off("HeapProfiler.addHeapSnapshotChunk", onChunk);
-    if (sendFailed && !over) inFlight.release(bytes);
-  }
+  await afterEarlierStream(cdp, async () => {
+    cdp.on("HeapProfiler.addHeapSnapshotChunk", onChunk);
+    let sendFailed = false;
+    try {
+      // `reportProgress:false`: we do not need progress events, just the
+      // chunks. `captureNumericValue` is omitted; the default snapshot covers
+      // what a retainer query needs (we do not read primitive values).
+      await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+    } catch (err) {
+      sendFailed = true;
+      throw err;
+    } finally {
+      cdp.off("HeapProfiler.addHeapSnapshotChunk", onChunk);
+      if (sendFailed && !over) inFlight.release(bytes);
+    }
+  });
   if (over) throw heapOverLimitError(over, maxBytes, inFlight.max);
 
   // Joining `chunks` into one string (and UTF-8 encoding it on write) holds a

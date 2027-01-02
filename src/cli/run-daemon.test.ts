@@ -46,6 +46,11 @@ describe("createDaemonFlowExecutor countLocator", () => {
     await expect(executor.countLocator!({ target })).rejects.toThrow("bad selector");
   });
 
+  it("names an image by the role Playwright knows", () => {
+    expect(countExpression('role=image[name="Logo"]')).toBe('role=img[name*="Logo" i]');
+    expect(countExpression("role=image")).toBe("role=img");
+  });
+
   it("leaves CSS selectors as written", () => {
     expect(countExpression('[data-testid="go"]')).toBe('[data-testid="go"]');
   });

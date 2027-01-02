@@ -517,22 +517,103 @@ const verify_predicate = exercise(async (ctx) => {
 
 const watch = exercise(async (ctx) => {
   await ctx.goto("/core");
-  const watching = ctx.call("watch", { durationMs: 600, sampleMs: 100 });
-  await delay(120);
-  await ctx.call("click", { selector: CORE.ping });
-  await verifyText(ctx, CORE.status, "pong", true);
-  const result = await watching;
-  const data = payloadRecord(result, "watch");
+  // An alert that appears and goes away inside the window, which only sampling can see.
+  const armed = payloadRecord(
+    await ctx.call("eval_js", {
+      expr: `(() => {
+        const alert = document.createElement("div");
+        alert.setAttribute("role", "alert");
+        alert.textContent = "transient alert";
+        setTimeout(() => document.body.append(alert), 500);
+        setTimeout(() => alert.remove(), 1000);
+        return true;
+      })()`,
+    }),
+    "eval_js",
+  );
+  requireOk(armed, "eval_js");
+  const data = payloadRecord(await ctx.call("watch", { durationMs: 1_800, sampleMs: 100 }), "watch");
   const regions = asRecords(data.regions);
-  if (numberAt(data, "samples") && Array.isArray(data.regions) && isRecord(data.console) && isRecord(data.network)) {
-    return pass("watch completed a bounded observation window while Ping changed the status", {
+  const alert = regions.find((region) => region.role === "alert");
+  if (
+    numberAt(data, "samples") &&
+    alert &&
+    numberAt(alert, "disappearedAtMs") !== undefined &&
+    isRecord(data.console) &&
+    isRecord(data.network)
+  ) {
+    return pass("watch saw a region appear and disappear inside its window", {
       samples: data.samples,
       regions,
-      console: data.console,
-      networkSummary: recordAt(recordAt(data, "network") ?? {}, "summary"),
     });
   }
-  return fail("watch did not return a well-formed observation window", data);
+  return fail("watch did not report the region that came and went", data);
+});
+
+/** Start a watch on the status region and click Ping, which rewrites its text. */
+async function watchPing(ctx: ExerciseCtx): Promise<{ watchId: string; read: JsonRecord }> {
+  await ctx.goto("/core");
+  const started = payloadRecord(
+    await ctx.call("watch_start", { selector: CORE.status, events: ["text"] }),
+    "watch_start",
+  );
+  requireOk(started, "watch_start");
+  const watchId = stringAt(started, "watchId");
+  if (!watchId) throw new Error("watch_start did not return a watchId");
+  await ctx.call("click", { selector: CORE.ping });
+  await verifyText(ctx, CORE.status, "pong", true);
+  const read = payloadRecord(
+    await ctx.call("watch_read", { watchId, waitMs: 3_000 }),
+    "watch_read",
+  );
+  requireOk(read, "watch_read");
+  return { watchId, read };
+}
+
+function sawPong(read: JsonRecord): boolean {
+  return asRecords(read.events).some((event) => event.kind === "text" && event.text === "pong");
+}
+
+const watch_start = exercise(async (ctx) => {
+  const { watchId, read } = await watchPing(ctx);
+  const listed = payloadRecord(await ctx.call("watch_read"), "watch_read");
+  const row = asRecords(listed.watches).find((entry) => entry.watchId === watchId);
+  if (row?.active === true && row.selector === CORE.status && sawPong(read)) {
+    return pass("watch_start kept an active watch that captured the status change", { row, read });
+  }
+  return fail("watch_start did not leave an active, capturing watch", { listed, read });
+});
+
+const watch_read = exercise(async (ctx) => {
+  const { watchId, read } = await watchPing(ctx);
+  const last = Math.max(0, ...asRecords(read.events).map((event) => numberAt(event, "seq") ?? 0));
+  const again = payloadRecord(
+    await ctx.call("watch_read", { watchId, afterSeq: last }),
+    "watch_read",
+  );
+  if (sawPong(read) && again.ok === true && asRecords(again.events).length === 0) {
+    return pass("watch_read returned the new status text once", { read, again });
+  }
+  return fail("watch_read did not return the status change exactly once", { read, again });
+});
+
+const watch_stop = exercise(async (ctx) => {
+  const { watchId, read } = await watchPing(ctx);
+  const stopped = payloadRecord(await ctx.call("watch_stop", { watchId }), "watch_stop");
+  await ctx.call("click", { selector: CORE.ping });
+  await delay(500);
+  const after = payloadRecord(await ctx.call("watch_read", { watchId }), "watch_read");
+  if (
+    sawPong(read) &&
+    stopped.ok === true &&
+    Array.isArray(stopped.stopped) &&
+    stopped.stopped.includes(watchId) &&
+    after.active === false &&
+    numberAt(after, "nextSeq") === numberAt(read, "nextSeq")
+  ) {
+    return pass("watch_stop ended the watch and a later change was not captured", { stopped, after });
+  }
+  return fail("watch_stop did not end the watch", { read, stopped, after });
 });
 
 const sample = exercise(async (ctx) => {
@@ -610,7 +691,6 @@ const frames_list = exercise(async (ctx) => {
   const data = payloadRecord(result, "frames_list");
   requireOk(data, "frames_list");
   const frames = asRecords(data.frames);
-  if (frames.length === 0) return skip("frames_list returned no frames for the frames surface");
   const urls = frames.map((frame) => stringAt(frame, "url") ?? "");
   const hasNested =
     urls.some((url) => url.includes("/frames/child-a")) &&
@@ -712,6 +792,13 @@ const memory_diff = exercise(async (ctx) => {
   return fail("memory_diff did not report the expected retainer growth", data);
 });
 
+/** True when the JS coverage has the perf page's own script with bytes in use. */
+function ranPageScript(entries: unknown): boolean {
+  return asRecords(entries).some(
+    (entry) => stringAt(entry, "url")?.includes("/perf") === true && (numberAt(entry, "usedBytes") ?? 0) > 0,
+  );
+}
+
 const coverage_stop = exercise(async (ctx) => {
   await ctx.goto("/perf");
   const started = payloadRecord(await ctx.call("coverage_start"), "coverage_start");
@@ -722,14 +809,19 @@ const coverage_stop = exercise(async (ctx) => {
   const data = payloadRecord(await ctx.call("coverage_stop"), "coverage_stop");
   if (unsupportedEngine(data)) return skip(`coverage_stop unsupported on engine: ${String(data.engine)}`);
   requireOk(data, "coverage_stop");
-  if (Array.isArray(data.jsCoverage) && Array.isArray(data.cssCoverage) && numberAt(data, "durationMs") !== undefined) {
+  if (
+    Array.isArray(data.jsCoverage) &&
+    ranPageScript(data.jsCoverage) &&
+    Array.isArray(data.cssCoverage) &&
+    numberAt(data, "durationMs") !== undefined
+  ) {
     return pass("coverage_stop returned structured JS and CSS coverage after an armed interaction", {
       jsEntries: data.jsCoverage.length,
       cssEntries: data.cssCoverage.length,
       durationMs: data.durationMs,
     });
   }
-  return fail("coverage_stop did not return structured coverage arrays", data);
+  return fail("coverage_stop did not report the page script it ran", data);
 });
 
 const permission_state = exercise(async (ctx) => {
@@ -772,6 +864,9 @@ const map: ExerciseMap = {
   verify_attribute,
   verify_predicate,
   watch,
+  watch_start,
+  watch_read,
+  watch_stop,
   sample,
   plan,
   console_read,

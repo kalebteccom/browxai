@@ -35,7 +35,7 @@ Restart the server after every install. Plugins load once, at server start. Then
 ## Notes
 
 - The tools act on the default session. Open the Tldraw page there first. The page has to expose the editor as `window.editor`. Check with `eval_js({expr: "typeof window.editor"})`.
-- They use these Editor methods: `getSelectedShapes()`, `getCurrentPageShapes()`, `getViewportPageBounds()`, `getZoomLevel()`, `createShapes()`, `deleteShapes()`, `setSelectedShapes()`. If Tldraw renames one, change the expression string in `src/index.ts`.
+- They use these Editor methods: `getSelectedShapes()`, `getCurrentPageShapes()`, `getViewportPageBounds()`, `getZoomLevel()`, `getShape()`, `createShapes()`, `deleteShapes()`, `setSelectedShapes()`. If Tldraw renames one, change the expression string in `src/index.ts`.
 - Typed SDK access: `client.plugins.tldraw.get_viewport({})`, with the types from `@browxai/plugin-tldraw/schema`.
 
 ## Full reference

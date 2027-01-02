@@ -4,8 +4,8 @@
 // reported against the wrong element poisons the evidence the whole workflow
 // produces.
 //
-// The rule that prevents it is one line in `nativeElementKey` — when an
-// accessibility identifier is present, `path` is passed empty — and these tests
+// The rule that prevents it is in `nativeElementKey` (`native-hierarchy.ts`): when
+// an accessibility identifier is present, the path stays out. These tests
 // are what hold it. The load-bearing case is "move a node and assert the ref
 // holds"; its mirror, "move a node with no identifier and assert the ref does
 // NOT hold", matters just as much, because a scheme where every ref survives
@@ -21,7 +21,6 @@ import {
   hasFocusedSecureIosNode,
   hasSecureIosNodeAt,
   isSecureIosNode,
-  nativeElementKey,
   roleForType,
   toA11yTree,
   walkNative,
@@ -102,9 +101,10 @@ describe("the ref survives a layout change when an identifier is present", () =>
     // The identifier is the strongest signal, not the only one — an app that
     // reuses one testID across a list still gets distinguishable refs while the
     // labels differ.
-    expect(nativeElementKey({ type: "Cell", label: "Row 1", identifier: "row" }, "a")).not.toBe(
-      nativeElementKey({ type: "Cell", label: "Row 2", identifier: "row" }, "a"),
-    );
+    const cell = (label: string) => node({ type: "Cell", label, identifier: "row" });
+    const list = node({ type: "Application", children: [cell("Row 1"), cell("Row 2")] });
+    const [first, second] = toA11yTree(list, new RefRegistry(), "app://x/").children;
+    expect(first!.ref).not.toBe(second!.ref);
   });
 });
 

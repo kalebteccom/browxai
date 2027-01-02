@@ -24,6 +24,13 @@ struct HelperError: Error {
         self.rpcCode = rpcCode
         self.sent = sent
     }
+
+    /// This refusal with the count of UTF-16 code units typed before it, if any.
+    func afterSending(_ count: Int) -> HelperError {
+        guard count > 0 else { return self }
+        return HelperError(
+            code: code, message: "\(message) Stopped after sending \(count) characters.", rpcCode: rpcCode, sent: count)
+    }
 }
 
 struct WireRect: Encodable {

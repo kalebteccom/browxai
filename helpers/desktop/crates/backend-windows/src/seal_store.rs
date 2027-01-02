@@ -74,6 +74,8 @@
 //!   (`dpapi-downgrade-refused`) and writes never fall back to DPAPI on a CNG or
 //!   transient TPM probe error (`NTE_DEVICE_NOT_READY` and
 //!   `TPM_E_PCP_DEVICE_NOT_READY` map to `TransientError`, failing closed).
+//!   `NTE_DEVICE_NOT_READY` means absent only when TBS answers
+//!   `TBS_E_TPM_NOT_FOUND` and no stored file may have been sealed by CNG.
 //! - Length-prefixed canonical transcripts (`browxai-seal-store-envelope-v2` and
 //!   `browxai-permaban-mirror-v2`) prevent newline ambiguity across variable fields.
 //! - Unwrapped key material is held in `ZeroizingKey`, volatile-zeroized on drop.
@@ -117,8 +119,8 @@ pub const MAX_TPM_KEY_ENUM_COUNT: usize = 4096;
 
 /// Win32 HRESULTs that indicate a TPM / Platform Crypto Provider is genuinely absent
 /// (never transient). Notably excludes `NTE_DEVICE_NOT_READY` (`0x80090030`) and
-/// `TPM_E_PCP_DEVICE_NOT_READY` (`0x80280404`), which MUST map to `TransientError`
-/// and fail closed on write.
+/// `TPM_E_PCP_DEVICE_NOT_READY` (`0x80280404`), which on their own MUST map to
+/// `TransientError` and fail closed on write. See [`classify_tpm_open_failure`].
 pub const fn is_tpm_absent_hresult(hresult: u32) -> bool {
     matches!(
         hresult,
@@ -127,6 +129,32 @@ pub const fn is_tpm_absent_hresult(hresult: u32) -> bool {
         | 0x8009_0011 // NTE_NOT_FOUND
         | 0x8007_0490 // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
     )
+}
+
+/// Why a host counts as one without a TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TpmAbsence {
+    /// The CNG provider itself is missing, see [`is_tpm_absent_hresult`].
+    ProviderMissing,
+    /// The provider is not ready and TBS finds no TPM. A TPM switched off in firmware
+    /// looks the same, so this does not hold for a store that CNG may have sealed.
+    DeviceNotFound,
+}
+
+/// Classify a failed `NCryptOpenStorageProvider`. `None` is transient and fails closed.
+/// `query_tbs` gives the result of `Tbsi_GetDeviceInfo`. It is asked only when the
+/// provider is not ready, and only `TBS_E_TPM_NOT_FOUND` says that there is no TPM.
+pub fn classify_tpm_open_failure(
+    hresult: u32,
+    query_tbs: impl FnOnce() -> u32,
+) -> Option<TpmAbsence> {
+    const NTE_DEVICE_NOT_READY: u32 = 0x8009_0030;
+    const TBS_E_TPM_NOT_FOUND: u32 = 0x8028_400F;
+    if is_tpm_absent_hresult(hresult) {
+        return Some(TpmAbsence::ProviderMissing);
+    }
+    (hresult == NTE_DEVICE_NOT_READY && query_tbs() == TBS_E_TPM_NOT_FOUND)
+        .then_some(TpmAbsence::DeviceNotFound)
 }
 
 /// Classify `NCryptOpenKey` / `NCryptVerifySignature` HRESULTs without flattening
@@ -1152,6 +1180,65 @@ pub fn reset_seal_store_key_family_with_ops(
     }
 }
 
+/// Both files of one seal generation, signed and encoded, before either is written.
+pub struct SignedSealPair {
+    pub mirror_bytes: Vec<u8>,
+    pub envelope_bytes: Vec<u8>,
+    pub envelope: SealKeyStoreEnvelope,
+}
+
+/// The steps of writing one seal generation, for [`commit_seal_files`].
+pub trait SealCommitOps {
+    /// Sign and encode both records. Writes nothing.
+    fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError>;
+    fn write_mirror(&mut self, bytes: &[u8]) -> Result<(), SealStoreError>;
+    /// False only when the mirror on disk is absent or known to be of another
+    /// generation. A replace can succeed and its read-back check still fail.
+    fn mirror_may_name_new_key(&mut self) -> bool;
+    fn write_envelope(&mut self, bytes: &[u8]) -> Result<(), SealStoreError>;
+    /// The same question as `mirror_may_name_new_key`, for the envelope.
+    fn envelope_may_name_new_key(&mut self) -> bool;
+    /// Put back the mirror that `write_mirror` replaced, when there was one. Best effort.
+    fn restore_mirror(&mut self);
+    /// Delete the auth key created for this generation, and no other.
+    fn delete_new_key(&mut self);
+}
+
+/// Sign both records, then write the mirror and the envelope. A failure that
+/// leaves no file naming the new auth key deletes it: a key newer than the stored
+/// envelope makes every read of that envelope fail as stale.
+///
+/// When the envelope write fails, the mirror of the stored generation is put back
+/// first, so a crash in between leaves a mirror and an envelope that match. A ban
+/// that was only in the failed write is gone with it, which the error reports.
+pub fn commit_seal_files(
+    ops: &mut impl SealCommitOps,
+) -> Result<SealKeyStoreEnvelope, SealStoreError> {
+    let signed = match ops.sign_pair() {
+        Ok(signed) => signed,
+        Err(err) => {
+            ops.delete_new_key();
+            return Err(err);
+        }
+    };
+    if let Err(err) = ops.write_mirror(&signed.mirror_bytes) {
+        if !ops.mirror_may_name_new_key() {
+            ops.delete_new_key();
+        }
+        return Err(err);
+    }
+    if let Err(err) = ops.write_envelope(&signed.envelope_bytes) {
+        if !ops.envelope_may_name_new_key() {
+            ops.restore_mirror();
+            if !ops.mirror_may_name_new_key() {
+                ops.delete_new_key();
+            }
+        }
+        return Err(err);
+    }
+    Ok(signed.envelope)
+}
+
 /// Sensitive key buffer that volatile-zeroizes its bytes on drop.
 pub struct ZeroizingKey(Vec<u8>);
 
@@ -1280,6 +1367,23 @@ pub fn permaban_mirror_path(seal_store_path: &Path) -> PathBuf {
         .and_then(|n| n.to_str())
         .unwrap_or("desktop-lists.sealkey");
     seal_store_path.with_file_name(format!("{file_name}.permaban-mirror.json"))
+}
+
+/// True unless `raw` is a seal envelope written without CNG.
+pub fn envelope_may_be_cng_sealed(raw: &[u8]) -> bool {
+    let envelope = serde_json::from_slice::<SealKeyStoreEnvelope>(raw).ok();
+    envelope.is_none_or(|envelope| {
+        envelope.wrapping_mode != SealKeyStrength::DpapiFallback
+            || envelope.cng_key_name.is_some()
+            || envelope.envelope_signature_b64.is_some()
+    })
+}
+
+/// True unless `raw` is a permaban mirror written without CNG.
+pub fn mirror_may_be_cng_sealed(raw: &[u8]) -> bool {
+    let mirror = serde_json::from_slice::<PermabanMirrorRecord>(raw).ok();
+    mirror
+        .is_none_or(|mirror| mirror.cng_key_name.is_some() || mirror.mirror_signature_b64.is_some())
 }
 
 /// Validate whether an untrusted on-disk generation falls within the plausible range
@@ -1641,6 +1745,7 @@ pub mod win32_seal {
 
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
+    use serde::de::DeserializeOwned;
     use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, FreeLibrary, LocalFree, APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER,
@@ -1683,6 +1788,7 @@ pub mod win32_seal {
     use windows::Win32::System::Threading::{
         CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, WaitForSingleObject,
     };
+    use windows::Win32::System::TpmBaseServices::{Tbsi_GetDeviceInfo, TPM_DEVICE_INFO};
 
     use crate::endpoint::win32_fs::{
         read_private_file_bounded_no_reparse as endpoint_read_bounded_no_reparse,
@@ -1695,19 +1801,21 @@ pub mod win32_seal {
         apply_cng_key_acl_with_setter, canonical_permaban_mirror_transcript,
         canonical_seal_envelope_transcript, classify_key_acl_posture_from_key_dacl,
         classify_ncrypt_sign_error, classify_ncrypt_verify_error, classify_tpm_key_algorithm,
-        classify_tpm_key_algorithm_from_blob, classify_ui_policy_get_error, cng_auth_key_name,
-        cng_wrap_key_name, compute_dpapi_recovery_generation, compute_key_check_value,
-        compute_next_generation, constant_time_eq, decode_cng_wrapped_payload,
-        encode_cng_wrapped_payload, is_tpm_absent_hresult, is_valid_package_sid,
+        classify_tpm_key_algorithm_from_blob, classify_tpm_open_failure,
+        classify_ui_policy_get_error, cng_auth_key_name, cng_wrap_key_name, commit_seal_files,
+        compute_dpapi_recovery_generation, compute_key_check_value, compute_next_generation,
+        constant_time_eq, decode_cng_wrapped_payload, encode_cng_wrapped_payload,
+        envelope_may_be_cng_sealed, is_valid_package_sid, mirror_may_be_cng_sealed,
         parse_cng_auth_key_generation, partition_verified_and_unverified_permabans,
         permaban_mirror_path, plausible_generation, reset_seal_store_key_family_with_ops,
         seal_store_mutex_name, select_auth_key_algorithm, select_wrap_key_bit_length,
         sorted_union_permabans, validate_transcript_digest_for_algorithm, validate_write_policy,
         zeroize_bytes, KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe,
-        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
-        SealResetOutcome, SealStoreError, SealStoreReadWithMirror, SealStoreWriteOutcome,
-        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION,
-        MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        SealAuthAlgorithm, SealCommitOps, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure,
+        SealResetOps, SealResetOutcome, SealStoreError, SealStoreReadWithMirror,
+        SealStoreWriteOutcome, SignedSealPair, TpmAbsence, UserPresencePolicy, ZeroizingKey,
+        CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES,
+        MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
     };
 
@@ -1716,7 +1824,7 @@ pub mod win32_seal {
     /// transient provider or permission error.
     pub enum TpmProbeResult {
         Available(ProvGuard),
-        Absent,
+        Absent(TpmAbsence),
         TransientError,
     }
 
@@ -1740,8 +1848,16 @@ pub mod win32_seal {
         }
     }
 
-    fn is_tpm_genuinely_absent(hr: HRESULT) -> bool {
-        is_tpm_absent_hresult(hr.0 as u32)
+    /// The result of asking TPM Base Services for the TPM of this host.
+    fn query_tbs_device_info() -> u32 {
+        let mut info = TPM_DEVICE_INFO::default();
+        // SAFETY: `info` is writable for the size passed with it.
+        unsafe {
+            Tbsi_GetDeviceInfo(
+                std::mem::size_of::<TPM_DEVICE_INFO>() as u32,
+                ptr::from_mut(&mut info).cast(),
+            )
+        }
     }
 
     /// Probe a named CNG Key Storage Provider, separating genuine absence from
@@ -1752,9 +1868,47 @@ pub mod win32_seal {
         // SAFETY: `name` is NUL-terminated UTF-16; `handle` is owned by ProvGuard.
         match unsafe { NCryptOpenStorageProvider(&mut handle, PCWSTR(name.as_ptr()), 0) } {
             Ok(()) => TpmProbeResult::Available(ProvGuard(handle)),
-            Err(err) if is_tpm_genuinely_absent(err.code()) => TpmProbeResult::Absent,
-            Err(_) => TpmProbeResult::TransientError,
+            Err(err) => classify_tpm_open_failure(err.code().0 as u32, query_tbs_device_info)
+                .map_or(TpmProbeResult::TransientError, TpmProbeResult::Absent),
         }
+    }
+
+    /// `probe` for the store at `seal_store_path`. A TPM that TBS does not find counts as
+    /// absent only when no file there may have been sealed by CNG. Otherwise the TPM may
+    /// be switched off, and the store must not move to DPAPI.
+    pub(crate) fn probe_for_store(
+        probe: fn() -> TpmProbeResult,
+        seal_store_path: &Path,
+        owner_sid: &str,
+    ) -> TpmProbeResult {
+        match probe() {
+            TpmProbeResult::Absent(TpmAbsence::DeviceNotFound)
+                if store_may_be_cng_sealed(seal_store_path, owner_sid) =>
+            {
+                TpmProbeResult::TransientError
+            }
+            other => other,
+        }
+    }
+
+    /// True when the envelope or its mirror may have been sealed by CNG, which a file
+    /// that cannot be read or parsed may be.
+    fn store_may_be_cng_sealed(seal_store_path: &Path, owner_sid: &str) -> bool {
+        let may_be =
+            |path: &Path, cng_sealed: fn(&[u8]) -> bool| match endpoint_read_bounded_no_reparse(
+                path,
+                owner_sid,
+                MAX_SEAL_STORE_BYTES,
+            ) {
+                Ok(raw) => cng_sealed(&raw),
+                Err(BoundedReadError::NotFound) => false,
+                Err(_) => true,
+            };
+        may_be(seal_store_path, envelope_may_be_cng_sealed)
+            || may_be(
+                &permaban_mirror_path(seal_store_path),
+                mirror_may_be_cng_sealed,
+            )
     }
 
     /// Probe the hardware TPM CNG Key Storage Provider, separating genuine absence
@@ -1766,7 +1920,7 @@ pub mod win32_seal {
     fn open_tpm_provider() -> Result<ProvGuard, SealStoreError> {
         match probe_tpm_provider() {
             TpmProbeResult::Available(prov) => Ok(prov),
-            TpmProbeResult::Absent | TpmProbeResult::TransientError => {
+            TpmProbeResult::Absent(_) | TpmProbeResult::TransientError => {
                 Err(SealStoreError::ProviderUnavailable)
             }
         }
@@ -3180,9 +3334,9 @@ pub mod win32_seal {
         }
 
         fn probe_tpm_auth_keys(&mut self, pinned_base: &str) -> ResetTpmProbe {
-            match probe_tpm_provider() {
+            match probe_for_store(probe_tpm_provider, self.seal_store_path, self.owner_sid) {
                 TpmProbeResult::TransientError => ResetTpmProbe::Unavailable,
-                TpmProbeResult::Absent => ResetTpmProbe::Absent,
+                TpmProbeResult::Absent(_) => ResetTpmProbe::Absent,
                 TpmProbeResult::Available(prov) => {
                     match enumerate_tpm_auth_generations_in_prov(&prov, pinned_base) {
                         Ok(gens) => ResetTpmProbe::Available(gens),
@@ -3341,16 +3495,156 @@ pub mod win32_seal {
         Failed(SealStoreError),
     }
 
+    /// One TPM write: the files of `generation` and the auth key made for it.
+    struct TpmSealCommit<'a> {
+        prov: &'a ProvGuard,
+        path: &'a Path,
+        owner_sid: &'a str,
+        pinned_cng_base_name: &'a str,
+        generation: u64,
+        key_bytes: &'a [u8],
+        key_check_value: String,
+        permaban: Vec<String>,
+        wrap_key: &'a KeyGuard,
+        /// Created by this write. `None` once it is deleted.
+        auth_key: Option<KeyGuard>,
+        auth_alg: SealAuthAlgorithm,
+        user_presence: UserPresencePolicy,
+        /// The mirror this write replaced. `None` when there was none to read.
+        previous_mirror: Option<Vec<u8>>,
+    }
+
+    impl TpmSealCommit<'_> {
+        /// False only when the file is absent or parses as a record of another generation.
+        fn may_be_of_this_generation<T: DeserializeOwned>(
+            &self,
+            path: &Path,
+            generation_of: impl FnOnce(&T) -> u64,
+        ) -> bool {
+            if matches!(fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound) {
+                return false;
+            }
+            read_private_file_bounded_no_reparse(path, self.owner_sid)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<T>(&raw).ok())
+                .is_none_or(|record| generation_of(&record) == self.generation)
+        }
+    }
+
+    impl SealCommitOps for TpmSealCommit<'_> {
+        fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError> {
+            let auth_key = self
+                .auth_key
+                .as_ref()
+                .ok_or(SealStoreError::ProviderUnavailable)?;
+            let base = self.pinned_cng_base_name;
+            let sign = |transcript: &[u8]| {
+                let digest = self.auth_alg.hash_message(transcript);
+                sign_digest_with_tpm_key(auth_key.0, self.auth_alg, &digest, self.user_presence)
+                    .map(|sig| BASE64.encode(sig))
+            };
+
+            // Bind generation + auth public-key SHA-256 hash + seal key inside `<base>.wrap`.
+            let auth_pubhash = export_public_key_sha256(auth_key.0, self.auth_alg)?;
+            let wrapped_payload =
+                encode_cng_wrapped_payload(self.generation, &auth_pubhash, self.key_bytes)?;
+            let wrapped = cng_ksp_wrap_with_key(self.wrap_key.0, wrapped_payload.as_bytes())?;
+
+            let mut mirror = PermabanMirrorRecord {
+                version: PERMABAN_MIRROR_VERSION,
+                generation: self.generation,
+                last_good_permaban: self.permaban.clone(),
+                cng_key_name: Some(base.to_string()),
+                auth_key_algorithm: Some(self.auth_alg),
+                auth_pubkey_sha256_b64: Some(BASE64.encode(auth_pubhash)),
+                mirror_signature_b64: None,
+            };
+            mirror.mirror_signature_b64 = Some(sign(&canonical_permaban_mirror_transcript(
+                &mirror,
+                Some(base),
+            ))?);
+
+            let mut envelope = SealKeyStoreEnvelope {
+                version: SEAL_STORE_ENVELOPE_VERSION,
+                wrapping_mode: SealKeyStrength::CngKsp,
+                generation: self.generation,
+                key_check_value: self.key_check_value.clone(),
+                last_good_permaban: self.permaban.clone(),
+                wrapped_key_b64: BASE64.encode(&wrapped),
+                cng_key_name: Some(base.to_string()),
+                auth_key_algorithm: Some(self.auth_alg),
+                envelope_signature_b64: None,
+                user_presence_policy: self.user_presence,
+            };
+            envelope.envelope_signature_b64 = Some(sign(&canonical_seal_envelope_transcript(
+                &envelope,
+                Some(base),
+            ))?);
+
+            Ok(SignedSealPair {
+                mirror_bytes: seal_file_bytes(&mirror)?,
+                envelope_bytes: seal_file_bytes(&envelope)?,
+                envelope,
+            })
+        }
+
+        fn write_mirror(&mut self, bytes: &[u8]) -> Result<(), SealStoreError> {
+            let mirror_path = permaban_mirror_path(self.path);
+            self.previous_mirror =
+                read_private_file_bounded_no_reparse(&mirror_path, self.owner_sid).ok();
+            write_private_file_atomic(&mirror_path, bytes, self.owner_sid)
+                .map_err(|_| SealStoreError::UntrustedSealStore)
+        }
+
+        fn mirror_may_name_new_key(&mut self) -> bool {
+            self.may_be_of_this_generation(
+                &permaban_mirror_path(self.path),
+                |record: &PermabanMirrorRecord| record.generation,
+            )
+        }
+
+        fn write_envelope(&mut self, bytes: &[u8]) -> Result<(), SealStoreError> {
+            write_private_file_atomic(self.path, bytes, self.owner_sid)
+                .map_err(|_| SealStoreError::UntrustedSealStore)
+        }
+
+        fn envelope_may_name_new_key(&mut self) -> bool {
+            self.may_be_of_this_generation(self.path, |envelope: &SealKeyStoreEnvelope| {
+                envelope.generation
+            })
+        }
+
+        fn restore_mirror(&mut self) {
+            if let Some(bytes) = self.previous_mirror.take() {
+                let mirror_path = permaban_mirror_path(self.path);
+                let _ = write_private_file_atomic(&mirror_path, &bytes, self.owner_sid);
+            }
+        }
+
+        fn delete_new_key(&mut self) {
+            // Close this process's handle first, then delete by name.
+            if self.auth_key.take().is_some() {
+                let name = cng_auth_key_name(self.pinned_cng_base_name, self.generation);
+                let _ = delete_tpm_key_in_prov(self.prov, &name);
+            }
+        }
+    }
+
+    fn seal_file_bytes<T: serde::Serialize>(record: &T) -> Result<Vec<u8>, SealStoreError> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|_| SealStoreError::CorruptRecord)?;
+        if bytes.len() > MAX_SEAL_STORE_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
+        Ok(bytes)
+    }
+
     fn write_permaban_mirror_record(
         seal_store_path: &Path,
         owner_sid: &str,
         record: &PermabanMirrorRecord,
     ) -> Result<(), SealStoreError> {
         let mirror_path = permaban_mirror_path(seal_store_path);
-        let bytes = serde_json::to_vec_pretty(record).map_err(|_| SealStoreError::CorruptRecord)?;
-        if bytes.len() > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
+        let bytes = seal_file_bytes(record)?;
         write_private_file_atomic(&mirror_path, &bytes, owner_sid)
             .map_err(|_| SealStoreError::UntrustedSealStore)
     }
@@ -3391,7 +3685,7 @@ pub mod win32_seal {
             }
             // Both files are absent: return AbsentClean ONLY when the TPM has no
             // existing `<pinned_cng_base_name>.auth.g*` keys.
-            return match probe() {
+            return match probe_for_store(probe, seal_store_path, owner_sid) {
                 TpmProbeResult::TransientError => {
                     MirrorReadOutcome::Failed(SealStoreError::ProviderUnavailable)
                 }
@@ -3403,7 +3697,7 @@ pub mod win32_seal {
                     }
                 }
                 // DPAPI-only host has no TPM keys to detect delete-both.
-                TpmProbeResult::Absent => MirrorReadOutcome::AbsentClean,
+                TpmProbeResult::Absent(_) => MirrorReadOutcome::AbsentClean,
             };
         }
         let raw = match read_private_file_bounded_no_reparse(&mirror_path, owner_sid) {
@@ -3419,7 +3713,7 @@ pub mod win32_seal {
             return MirrorReadOutcome::Failed(SealStoreError::CorruptRecord);
         }
 
-        match probe() {
+        match probe_for_store(probe, seal_store_path, owner_sid) {
             TpmProbeResult::TransientError => {
                 MirrorReadOutcome::Failed(SealStoreError::ProviderUnavailable)
             }
@@ -3492,7 +3786,7 @@ pub mod win32_seal {
                     bans: record.last_good_permaban,
                 }
             }
-            TpmProbeResult::Absent => MirrorReadOutcome::Verified {
+            TpmProbeResult::Absent(_) => MirrorReadOutcome::Verified {
                 generation: record.generation,
                 bans: record.last_good_permaban,
             },
@@ -3562,9 +3856,12 @@ pub mod win32_seal {
     ///   (refuses silent ban reset).
     /// - Missing, truncated, emptied, tampered, or downgraded mirror alongside an
     ///   existing seal file fails closed instead of dropping bans.
+    /// - Both records are signed before either file is written. A failure before the
+    ///   envelope is in place puts the previous mirror back and deletes the auth key
+    ///   made for this write, so the stored generation stays readable.
     /// - When TPM is available OR probing fails with a transient error
-    ///   (including `NTE_DEVICE_NOT_READY` / `TPM_E_PCP_DEVICE_NOT_READY`),
-    ///   NEVER falls back to DPAPI.
+    ///   (including `TPM_E_PCP_DEVICE_NOT_READY`, and `NTE_DEVICE_NOT_READY` unless
+    ///   TBS finds no TPM), NEVER falls back to DPAPI.
     pub fn write_seal_store_next_generation(
         path: &Path,
         owner_sid: &str,
@@ -3603,7 +3900,7 @@ pub mod win32_seal {
         let mirror_outcome =
             read_permaban_mirror_verified_with_probe(path, owner_sid, pinned_cng_base_name, probe);
 
-        match probe() {
+        match probe_for_store(probe, path, owner_sid) {
             TpmProbeResult::TransientError => {
                 // Fail closed: never fall back to DPAPI on a transient TPM probe error.
                 Err(SealStoreError::ProviderUnavailable)
@@ -3654,56 +3951,21 @@ pub mod win32_seal {
                 let (auth_key, auth_alg, effective_up) =
                     create_tpm_auth_key(&prov, &auth_name, user_presence, Some(owner_sid))?;
 
-                // Bind generation + auth public-key SHA-256 hash + seal key inside `<base>.wrap`.
-                let auth_pubhash = export_public_key_sha256(auth_key.0, auth_alg)?;
-                let wrapped_payload =
-                    encode_cng_wrapped_payload(generation, &auth_pubhash, key_bytes)?;
-                let wrapped = cng_ksp_wrap_with_key(wrap_key.0, wrapped_payload.as_bytes())?;
-
-                // Sign and atomically persist the generation-bound permaban mirror FIRST.
-                let mut mirror = PermabanMirrorRecord {
-                    version: PERMABAN_MIRROR_VERSION,
+                let envelope = commit_seal_files(&mut TpmSealCommit {
+                    prov: &prov,
+                    path,
+                    owner_sid,
+                    pinned_cng_base_name,
                     generation,
-                    last_good_permaban: merged_permaban.clone(),
-                    cng_key_name: Some(pinned_cng_base_name.to_string()),
-                    auth_key_algorithm: Some(auth_alg),
-                    auth_pubkey_sha256_b64: Some(BASE64.encode(auth_pubhash)),
-                    mirror_signature_b64: None,
-                };
-                let mirror_transcript =
-                    canonical_permaban_mirror_transcript(&mirror, Some(pinned_cng_base_name));
-                let mirror_digest = auth_alg.hash_message(&mirror_transcript);
-                let mirror_sig =
-                    sign_digest_with_tpm_key(auth_key.0, auth_alg, &mirror_digest, effective_up)?;
-                mirror.mirror_signature_b64 = Some(BASE64.encode(&mirror_sig));
-                write_permaban_mirror_record(path, owner_sid, &mirror)?;
-
-                let mut envelope = SealKeyStoreEnvelope {
-                    version: SEAL_STORE_ENVELOPE_VERSION,
-                    wrapping_mode: SealKeyStrength::CngKsp,
-                    generation,
+                    key_bytes,
                     key_check_value: kcv,
-                    last_good_permaban: merged_permaban,
-                    wrapped_key_b64: BASE64.encode(&wrapped),
-                    cng_key_name: Some(pinned_cng_base_name.to_string()),
-                    auth_key_algorithm: Some(auth_alg),
-                    envelope_signature_b64: None,
-                    user_presence_policy: effective_up,
-                };
-
-                let transcript =
-                    canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
-                let digest = auth_alg.hash_message(&transcript);
-                let sig = sign_digest_with_tpm_key(auth_key.0, auth_alg, &digest, effective_up)?;
-                envelope.envelope_signature_b64 = Some(BASE64.encode(&sig));
-
-                let bytes = serde_json::to_vec_pretty(&envelope)
-                    .map_err(|_| SealStoreError::CorruptRecord)?;
-                if bytes.len() > MAX_SEAL_STORE_BYTES {
-                    return Err(SealStoreError::CorruptRecord);
-                }
-                write_private_file_atomic(path, &bytes, owner_sid)
-                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
+                    permaban: merged_permaban,
+                    wrap_key: &wrap_key,
+                    auth_key: Some(auth_key),
+                    auth_alg,
+                    user_presence: effective_up,
+                    previous_mirror: None,
+                })?;
 
                 // Retry deleting EVERY superseded `<base>.auth.g<k>` with `k < generation`
                 // (including any previously left-behind keys), surfacing any failure as a
@@ -3724,7 +3986,7 @@ pub mod win32_seal {
                     wrap_key_bits,
                 })
             }
-            TpmProbeResult::Absent => {
+            TpmProbeResult::Absent(_) => {
                 validate_write_policy(false, SealKeyStrength::DpapiFallback)?;
                 let (plausible_mirror_gen, prior_mirror_bans) = match mirror_outcome {
                     MirrorReadOutcome::AbsentClean => (None, Vec::new()),
@@ -3771,11 +4033,7 @@ pub mod win32_seal {
                     envelope_signature_b64: None,
                     user_presence_policy: UserPresencePolicy::None,
                 };
-                let bytes = serde_json::to_vec_pretty(&envelope)
-                    .map_err(|_| SealStoreError::CorruptRecord)?;
-                if bytes.len() > MAX_SEAL_STORE_BYTES {
-                    return Err(SealStoreError::CorruptRecord);
-                }
+                let bytes = seal_file_bytes(&envelope)?;
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
                 Ok(SealStoreWriteOutcome {
@@ -3922,9 +4180,9 @@ pub mod win32_seal {
                 if envelope.cng_key_name.as_deref() != Some(pinned_cng_base_name) {
                     return Err(SealStoreError::AuthenticationFailed);
                 }
-                let prov = match probe() {
+                let prov = match probe_for_store(probe, path, owner_sid) {
                     TpmProbeResult::Available(p) => p,
-                    TpmProbeResult::Absent | TpmProbeResult::TransientError => {
+                    TpmProbeResult::Absent(_) | TpmProbeResult::TransientError => {
                         return Err(SealStoreError::ProviderUnavailable);
                     }
                 };
@@ -3973,10 +4231,10 @@ pub mod win32_seal {
                 super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
                 Ok((envelope, key, SealKeyStrength::CngKsp, active_gen))
             }
-            SealKeyStrength::DpapiFallback => match probe() {
+            SealKeyStrength::DpapiFallback => match probe_for_store(probe, path, owner_sid) {
                 TpmProbeResult::Available(_) => Err(SealStoreError::DowngradeRefused),
                 TpmProbeResult::TransientError => Err(SealStoreError::ProviderUnavailable),
-                TpmProbeResult::Absent => {
+                TpmProbeResult::Absent(_) => {
                     let key = dpapi_unprotect_user_only(&wrapped)?;
                     super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
                     Ok((envelope, key, SealKeyStrength::DpapiFallback, None))
@@ -4024,6 +4282,100 @@ mod tests {
         let kcv = compute_key_check_value(&sample_key()).expect("kcv");
         assert_eq!(kcv, "b7gGU/j1HvS1YyqaxvFNzMMsDjkurKt+CsQDCjIbelc=");
         assert!(verify_key_check_value(&sample_key(), &kcv).is_ok());
+    }
+
+    /// A store at generation 1 while generation 2 is written. `fail_at` names the
+    /// step that fails; `lands` says a failing file write still replaced the file.
+    struct FakeCommit {
+        fail_at: &'static str,
+        lands: bool,
+        can_restore: bool,
+        newest_key: u64,
+        mirror: u64,
+        envelope: u64,
+    }
+
+    impl FakeCommit {
+        fn step(&self, name: &str) -> Result<(), SealStoreError> {
+            if self.fail_at == name {
+                return Err(SealStoreError::UserPresenceRequired);
+            }
+            Ok(())
+        }
+    }
+
+    impl SealCommitOps for FakeCommit {
+        fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError> {
+            self.step("sign")?;
+            Ok(SignedSealPair {
+                mirror_bytes: Vec::new(),
+                envelope_bytes: Vec::new(),
+                envelope: sample_envelope(2, SealKeyStrength::CngKsp),
+            })
+        }
+        fn write_mirror(&mut self, _: &[u8]) -> Result<(), SealStoreError> {
+            let outcome = self.step("mirror");
+            if outcome.is_ok() || self.lands {
+                self.mirror = 2;
+            }
+            outcome
+        }
+        fn mirror_may_name_new_key(&mut self) -> bool {
+            self.mirror == 2
+        }
+        fn write_envelope(&mut self, _: &[u8]) -> Result<(), SealStoreError> {
+            let outcome = self.step("envelope");
+            if outcome.is_ok() || self.lands {
+                self.envelope = 2;
+            }
+            outcome
+        }
+        fn envelope_may_name_new_key(&mut self) -> bool {
+            self.envelope == 2
+        }
+        fn restore_mirror(&mut self) {
+            assert_eq!(
+                self.newest_key, 2,
+                "the mirror goes back before the key goes"
+            );
+            if self.can_restore {
+                self.mirror = 1;
+            }
+        }
+        fn delete_new_key(&mut self) {
+            self.newest_key = 1;
+        }
+    }
+
+    #[test]
+    fn a_failed_seal_write_deletes_its_key_only_when_no_file_names_it() {
+        // (failing step, the failing write lands, mirror can go back, key, mirror, envelope)
+        let cases = [
+            ("sign", false, true, 1, 1, 1),
+            ("mirror", false, true, 1, 1, 1),
+            ("mirror", true, true, 2, 2, 1),
+            ("envelope", false, true, 1, 1, 1),
+            ("envelope", false, false, 2, 2, 1),
+            ("envelope", true, true, 2, 2, 2),
+            ("nothing", false, true, 2, 2, 2),
+        ];
+        for (fail_at, lands, can_restore, key, mirror, envelope) in cases {
+            let mut store = FakeCommit {
+                fail_at,
+                lands,
+                can_restore,
+                newest_key: 2,
+                mirror: 1,
+                envelope: 1,
+            };
+            let outcome = commit_seal_files(&mut store);
+            assert_eq!(outcome.is_ok(), fail_at == "nothing", "{fail_at}");
+            assert_eq!(
+                (store.newest_key, store.mirror, store.envelope),
+                (key, mirror, envelope),
+                "{fail_at} {lands} {can_restore}"
+            );
+        }
     }
 
     #[test]
@@ -4139,6 +4491,141 @@ mod tests {
                                                      // Not-ready codes MUST NOT be treated as absent (fail closed as TransientError).
         assert!(!is_tpm_absent_hresult(0x8009_0030)); // NTE_DEVICE_NOT_READY
         assert!(!is_tpm_absent_hresult(0x8028_0404)); // TPM_E_PCP_DEVICE_NOT_READY
+    }
+
+    #[test]
+    fn a_provider_that_is_not_ready_is_absent_only_when_tbs_finds_no_tpm() {
+        const NOT_READY: u32 = 0x8009_0030;
+        for (tbs, expected) in [
+            (0x8028_400F, Some(TpmAbsence::DeviceNotFound)), // TBS_E_TPM_NOT_FOUND
+            (0, None),                                       // the TPM is there
+            (0x8028_4001, None),                             // TBS_E_INTERNAL_ERROR
+            (0x8028_4002, None),                             // TBS_E_BAD_PARAMETER
+            (0x8028_4006, None),                             // TBS_E_IOERROR
+            (0x8028_4008, None),                             // TBS_E_SERVICE_NOT_RUNNING
+            (0x8028_400B, None),                             // TBS_E_SERVICE_START_PENDING
+            (0x8028_4010, None),                             // TBS_E_SERVICE_DISABLED
+            (0x8007_0005, None),                             // E_ACCESSDENIED
+        ] {
+            assert_eq!(
+                classify_tpm_open_failure(NOT_READY, || tbs),
+                expected,
+                "{tbs:#x}"
+            );
+        }
+        // TBS is not asked about any other failure.
+        for (hresult, expected) in [
+            (0x8009_0035, Some(TpmAbsence::ProviderMissing)), // NTE_DEVICE_NOT_FOUND
+            (0x8009_0013, Some(TpmAbsence::ProviderMissing)), // NTE_BAD_PROVIDER
+            (0x8028_0404, None),                              // TPM_E_PCP_DEVICE_NOT_READY
+            (0x8009_0020, None),                              // NTE_FAIL
+        ] {
+            let classified = classify_tpm_open_failure(hresult, || panic!("asked TBS"));
+            assert_eq!(classified, expected, "{hresult:#x}");
+        }
+    }
+
+    fn sample_mirror(cng_key_name: Option<&str>) -> PermabanMirrorRecord {
+        PermabanMirrorRecord {
+            version: PERMABAN_MIRROR_VERSION,
+            generation: 2,
+            last_good_permaban: Vec::new(),
+            cng_key_name: cng_key_name.map(str::to_string),
+            auth_key_algorithm: None,
+            auth_pubkey_sha256_b64: None,
+            mirror_signature_b64: None,
+        }
+    }
+
+    #[test]
+    fn only_files_written_without_cng_are_not_taken_for_cng_sealed() {
+        let envelope = |mode| serde_json::to_vec(&sample_envelope(2, mode)).expect("json");
+        assert!(!envelope_may_be_cng_sealed(&envelope(
+            SealKeyStrength::DpapiFallback
+        )));
+        assert!(envelope_may_be_cng_sealed(&envelope(
+            SealKeyStrength::CngKsp
+        )));
+        let mirror = |name| serde_json::to_vec(&sample_mirror(name)).expect("json");
+        assert!(!mirror_may_be_cng_sealed(&mirror(None)));
+        assert!(mirror_may_be_cng_sealed(&mirror(Some("Base"))));
+        for raw in [b"".as_slice(), b"{}", b"{\"version\":2"] {
+            assert!(envelope_may_be_cng_sealed(raw));
+            assert!(mirror_may_be_cng_sealed(raw));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_store_that_cng_may_have_sealed_does_not_move_to_dpapi() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use crate::endpoint::win32_fs::{ensure_private_dir, write_private_file_atomic};
+        use crate::pipe::server::current_user_sid;
+
+        fn no_tpm_found() -> win32_seal::TpmProbeResult {
+            win32_seal::TpmProbeResult::Absent(TpmAbsence::DeviceNotFound)
+        }
+
+        const BASE: &str = "BrowxaiNoTpmFoundTest";
+        let sid = current_user_sid().expect("current_user_sid");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "browxai-seal-no-tpm-found-{}-{nanos}",
+            std::process::id()
+        ));
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let store_path = dir.join("desktop-lists.sealkey");
+        let mirror_path = permaban_mirror_path(&store_path);
+        let write = || {
+            win32_seal::write_seal_store_next_generation_with_probe(
+                &store_path,
+                &sid,
+                &sample_key(),
+                Vec::new(),
+                BASE,
+                UserPresencePolicy::None,
+                no_tpm_found,
+            )
+        };
+        let read = || {
+            win32_seal::read_seal_store_verified_with_mirror_with_probe(
+                &store_path,
+                &sid,
+                BASE,
+                no_tpm_found,
+            )
+            .result
+            .map(|(envelope, _, strength, _)| (envelope.generation, strength))
+        };
+
+        // A fresh store, and then one that DPAPI sealed.
+        for generation in [1, 2] {
+            let written = write().expect("DPAPI write");
+            assert_eq!(written.strength, SealKeyStrength::DpapiFallback);
+            assert_eq!(read(), Ok((generation, SealKeyStrength::DpapiFallback)));
+        }
+
+        let cng_envelope = serde_json::to_vec(&sample_envelope(2, SealKeyStrength::CngKsp));
+        let cng_mirror = serde_json::to_vec(&sample_mirror(Some(BASE)));
+        for (path, planted) in [
+            (&store_path, cng_envelope.expect("json")),
+            (&store_path, b"{}".to_vec()),
+            (&mirror_path, cng_mirror.expect("json")),
+        ] {
+            let dpapi = std::fs::read(path).expect("read DPAPI file");
+            write_private_file_atomic(path, &planted, &sid).expect("plant");
+            assert_eq!(write().err(), Some(SealStoreError::ProviderUnavailable));
+            assert_eq!(read(), Err(SealStoreError::ProviderUnavailable));
+            assert_eq!(std::fs::read(path).expect("read planted file"), planted);
+            write_private_file_atomic(path, &dpapi, &sid).expect("put back");
+        }
+        assert_eq!(read(), Ok((2, SealKeyStrength::DpapiFallback)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

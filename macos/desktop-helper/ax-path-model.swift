@@ -30,6 +30,25 @@ func axChildListed(width: Double, height: Double, includeHidden: Bool) -> Bool {
     return includeHidden || (width > 0 && height > 0)
 }
 
+/// How to find an element whose path carries an identifier.
+enum AxIdentifierRoute<Node> {
+    /// The one element with the identifier.
+    case element(Node)
+    /// Several have it, or the search ended early: the path, role and label
+    /// decide, and the element found must carry the identifier.
+    case pathWithIdentifier
+    /// None has it any more: the path, role and label decide alone.
+    case path
+}
+
+/// Table cells often share one identifier, so it names an element only when the
+/// whole window holds it once. `matches` needs no more than the first two.
+func axIdentifierRoute<Node>(matches: [Node], searchedAll: Bool) -> AxIdentifierRoute<Node> {
+    if matches.count > 1 || !searchedAll { return .pathWithIdentifier }
+    guard let only = matches.first else { return .path }
+    return .element(only)
+}
+
 /// What the snapshot saw at the end of the path: the raw role and the label
 /// (title, else description). A nil label means the node had none.
 struct AxPathExpectation: Equatable {

@@ -2,8 +2,16 @@
 // canvas_capture — framebuffer / 2D ImageData / PNG bytes of a `<canvas>`.
 // App-agnostic pixel source for the BYO-vision loop (see canvas.ts header).
 //
+// The canvas is resolved here, through the same locators the action tools use, so
+// a ref names the element the agent saw (also in an iframe). A ref or selector
+// that finds nothing is an error: only a call with neither takes the first canvas.
+//
 // Bounded: refuses canvases larger than 16384×16384 (CANVAS_MAX_DIMENSION) —
 // a multi-megapixel buffer round-tripped through base64 is genuinely a problem.
+
+import type { Locator, Page } from "playwright-core";
+import { locatorFor, resolveTargetChecked } from "./locator.js";
+import type { RefRegistry } from "./refs.js";
 
 export type CanvasFormat = "png" | "webgl-framebuffer" | "2d-imagedata";
 
@@ -11,9 +19,7 @@ export interface CanvasCaptureArgs {
   /** Stable ref of the target `<canvas>` element (from snapshot/find).
    *  Omit to capture the first `<canvas>` in the document. */
   ref?: string;
-  /** Optional CSS selector used as a fallback when `ref` lookup fails
-   *  (or for callers who want a raw selector path). Honoured by the
-   *  page-side capture function. */
+  /** Optional selector, used when `ref` is absent or finds nothing. */
   selector?: string;
   /** Output format. */
   format: CanvasFormat;
@@ -27,6 +33,7 @@ export interface CanvasCapturePngResult {
   byteLength: number;
   width: number;
   height: number;
+  warnings?: string[];
 }
 
 export interface CanvasCaptureRgbaResult {
@@ -43,6 +50,7 @@ export interface CanvasCaptureRgbaResult {
   /** Only set for `webgl-framebuffer` so the caller can tell the two
    *  RGBA formats apart on result. */
   isWebGL?: true;
+  warnings?: string[];
 }
 
 export type CanvasCaptureResult =
@@ -74,54 +82,22 @@ export interface PageCaptureRaw {
 // The page-side capture is decomposed into per-format helpers so the
 // top-level `PAGE_CAPTURE_FN` stays a small dispatcher. EVERY helper is a
 // nested declaration of PAGE_CAPTURE_FN — the whole thing must serialize as
-// one self-contained function literal across `page.evaluate`, so the helpers
+// one self-contained function literal across `locator.evaluate`, so the helpers
 // cannot live at module scope (they would be lost on serialization). The split
 // is therefore internal to the one function literal.
 
 /** Page-side capture function — REAL function literal (NOT stringified).
- *  Playwright's `page.evaluate(fn, arg)` serializes the source + invokes
- *  in-page with the arg. Mirror of the pattern used in `dom_export` /
+ *  Playwright's `locator.evaluate(fn, arg)` serializes the source + invokes
+ *  in-page with the element and the arg. Mirror of the pattern used in `dom_export` /
  *  `element_export` / `overflow_detect` — a stringified arrow function
  *  evaluates to the function value uncalled, which CDP can't serialize.
  *
  *  Returns a structured discriminated union (mirror of CanvasCaptureResult)
  *  so the host side can pass it straight back. */
-export const PAGE_CAPTURE_FN = (args: {
-  ref?: string;
-  selector?: string;
-  format: CanvasFormat;
-  maxDimension: number;
-}): PageCaptureRaw => {
-  // --- locate ---
-  function locateCanvas(): HTMLCanvasElement | null {
-    let canvas: HTMLCanvasElement | null = null;
-    if (args.selector) {
-      try {
-        const found = document.querySelector(args.selector);
-        if (found && found.tagName.toLowerCase() === "canvas") {
-          canvas = found as HTMLCanvasElement;
-        }
-      } catch (_) {
-        /* ignore — fall through */
-      }
-    }
-    if (!canvas && args.ref) {
-      try {
-        const found = document.querySelector(`[data-browx-ref="${args.ref}"]`);
-        if (found && found.tagName.toLowerCase() === "canvas") {
-          canvas = found as HTMLCanvasElement;
-        }
-      } catch (_) {
-        /* ignore */
-      }
-    }
-    if (!canvas) {
-      const all = document.getElementsByTagName("canvas");
-      if (all.length > 0) canvas = all[0] as HTMLCanvasElement;
-    }
-    return canvas;
-  }
-
+export const PAGE_CAPTURE_FN = (
+  target: Element,
+  args: { format: CanvasFormat; maxDimension: number },
+): PageCaptureRaw => {
   // --- shared encode helper ---
   // base64-encode a Uint8Array using only DOM-available builtins. btoa wants
   // binary string input; build it in chunks so we don't blow the call stack
@@ -253,15 +229,14 @@ export const PAGE_CAPTURE_FN = (args: {
   }
 
   // --- dispatch ---
-  const canvas = locateCanvas();
-  if (!canvas) {
+  if (target.tagName.toLowerCase() !== "canvas") {
     return {
       ok: false,
-      error:
-        "no <canvas> element found on the page (ref/selector did not match and no fallback canvas exists)",
+      error: `the element is a <${target.tagName.toLowerCase()}>, not a <canvas>`,
       code: "no-canvas",
     };
   }
+  const canvas = target as HTMLCanvasElement;
   const w = canvas.width;
   const h = canvas.height;
   if (w <= 0 || h <= 0) {
@@ -284,22 +259,48 @@ export const PAGE_CAPTURE_FN = (args: {
   return captureWebgl(canvas, w, h);
 };
 
-/** Thin adapter so unit tests can stub `page.evaluate` without launching
- *  Chromium. */
-export interface CanvasCapturePage {
-  evaluate<T, Arg>(fn: (arg: Arg) => T | Promise<T>, args?: Arg): Promise<T>;
+type CanvasTarget = { loc: Locator; warning?: string } | { error: string };
+
+/** The element `args` names, or why there is none. */
+async function canvasTarget(
+  page: Page,
+  refs: RefRegistry,
+  args: CanvasCaptureArgs,
+): Promise<CanvasTarget> {
+  if (args.ref !== undefined && refs.locatorOf(args.ref)) {
+    const { resolved, warning } = await resolveTargetChecked(page, refs, { ref: args.ref });
+    if (resolved.kind === "locator" && (await resolved.loc.count()) > 0) {
+      return { loc: resolved.loc, ...(warning ? { warning } : {}) };
+    }
+  }
+  if (args.selector !== undefined) {
+    const loc = locatorFor(page, refs, { selector: args.selector });
+    if ((await loc.count()) > 0) return { loc };
+    return { error: `no element matches selector ${JSON.stringify(args.selector)}` };
+  }
+  if (args.ref !== undefined) {
+    return {
+      error:
+        `ref "${args.ref}" matches no element on the page. Call snapshot() or find() for a fresh ` +
+        "one, or pass a selector.",
+    };
+  }
+  const loc = page.locator("canvas").first();
+  return (await loc.count()) > 0 ? { loc } : { error: "no <canvas> element found on the page" };
 }
 
 export async function canvasCapture(
-  page: CanvasCapturePage,
+  page: Page,
+  refs: RefRegistry,
   args: CanvasCaptureArgs,
 ): Promise<CanvasCaptureResult> {
-  const r = await page.evaluate(PAGE_CAPTURE_FN, {
-    ref: args.ref,
-    selector: args.selector,
+  const target = await canvasTarget(page, refs, args);
+  if ("error" in target) return { ok: false, error: target.error, code: "no-canvas" };
+  const r = await target.loc.evaluate(PAGE_CAPTURE_FN, {
     format: args.format,
     maxDimension: CANVAS_MAX_DIMENSION,
   });
+  const warnings = target.warning ? { warnings: [target.warning] } : {};
   if (!r.ok)
     return {
       ok: false,
@@ -314,6 +315,7 @@ export async function canvasCapture(
       byteLength: r.byteLength!,
       width: r.width!,
       height: r.height!,
+      ...warnings,
     };
   }
   const out: CanvasCaptureRgbaResult = {
@@ -323,6 +325,7 @@ export async function canvasCapture(
     width: r.width!,
     height: r.height!,
     channelCount: 4,
+    ...warnings,
   };
   if (r.isWebGL) out.isWebGL = true;
   return out;

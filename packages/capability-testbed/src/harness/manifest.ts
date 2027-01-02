@@ -1,10 +1,10 @@
 // THE authoritative tool -> exercise registry. One row per browxai handler:
-// 189 capability-gated tools + 10 control-plane tools = 199. The registry holds
-// 209: the ten native-device tools (`device_*`, `app_*`) have no row because
-// this web-surface harness starts no emulator. Generated against the live registry (toolCapabilityMap() + server handler names) at scaffold
+// 192 capability-gated tools + 10 control-plane tools = 202. The registry holds
+// 219: the 17 tools in NATIVE_TOOLS have no row because this web-surface harness
+// starts no simulator, emulator or desktop app. Generated against the live registry (toolCapabilityMap() + server handler names) at scaffold
 // time; keep it in sync if the tool surface changes (the run-report driver
 // asserts every manifest tool has an exercise OR is reported `pending`, and
-// warns if a live tool is missing from the manifest).
+// names every live tool that is missing from the manifest).
 
 import type { Capability, ManifestRow } from "./types.js";
 
@@ -17,7 +17,7 @@ function rows(
 }
 
 export const MANIFEST: readonly ManifestRow[] = [
-  // ---- read (61) ----
+  // ---- read (64) ----
   ...rows("read", "/core", [
     ["snapshot", "capture an a11y/DOM snapshot of the core page; assert it contains the greeting"],
     ["find", "find the 'Ping' button by description; assert a ref resolves"],
@@ -37,7 +37,10 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["verify_count", "verify there are 3 .fruit elements"],
     ["verify_attribute", "verify the hidden element has the hidden attribute"],
     ["verify_predicate", "verify a server-evaluated predicate over an element"],
-    ["watch", "watch the status region for a change after ping"],
+    ["watch", "watch a region that appears and disappears; assert both times reported"],
+    ["watch_start", "start a persistent watch on the status region; assert a watchId"],
+    ["watch_read", "read the watch after Ping; assert the new status text was captured"],
+    ["watch_stop", "stop the watch, click Ping again; assert no later event"],
     ["sample", "sample the page state; assert a structured observation"],
     ["profile_status", "after a persistent profile is created and closed, list it by name; assert it appears"],
     ["plan", "plan an NL action ('click ping') to a bound descriptor without dispatch"],
@@ -98,7 +101,7 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["go_back", "navigate then go_back; assert returned to /core"],
     ["go_forward", "go_back then go_forward; assert at /forms again"],
     ["set_viewport", "set a mobile viewport; assert width applied"],
-    ["tab_visibility", "set the tab hidden; assert visibilityState observed"],
+    ["tab_visibility", "hide the tab for a hold; assert the page saw hidden, then visible"],
   ]),
   ...rows("navigation", "/scroll", [["scroll", "scroll to the bottom anchor; assert the lazy content loaded"]]),
 
@@ -112,7 +115,7 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["select", "select the 'editor' role option; assert value"],
     ["choose_option", "choose an option by label in the role select"],
     ["fill_form", "fill the whole signup form in one call; assert all values"],
-    ["wait_for", "wait for the result region to become visible after submit"],
+    ["wait_for", "wait for text that appears late; assert the timeout path for absent text too"],
     ["execute", "execute a previously planned click descriptor; assert dispatch"],
   ]),
   ...rows("action", "/gestures", [
@@ -196,8 +199,8 @@ export const MANIFEST: readonly ManifestRow[] = [
   ]),
   ...rows("action", "/workers", [
     ["worker_message_send", "post a message to the dedicated worker; assert reply"],
-    ["sw_intercept_fetch", "intercept a SW fetch for /workers/sw-ping; assert rewritten"],
-    ["sw_unintercept_fetch", "remove the SW fetch interception; assert pass-through"],
+    ["sw_intercept_fetch", "answer a page request no service worker answers; assert the worker's own request stays on the network"],
+    ["sw_unintercept_fetch", "remove the interceptor; assert the page's request gets the network body again"],
   ]),
 
   // ---- human (10) ----
@@ -211,7 +214,7 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["await_human", "request human input with a short timeout; assert the timeout path"],
     ["find_feedback", "submit find feedback for a prior find; assert accepted"],
     ["profile_snapshot", "snapshot the session profile; assert id"],
-    ["profile_restore", "restore the snapshot; assert applied"],
+    ["profile_restore", "change the profile after the snapshot, restore; assert the saved state is back"],
   ]),
 
   // ---- eval (2) ----
@@ -233,7 +236,7 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["asset_export", "filter the network ring and persist a response asset"],
     ["screenshot_schedule", "schedule periodic screenshots into the workspace"],
     ["screenshot_on", "arm event-driven screenshots; assert files written"],
-    ["get_video", "after a recorded session, get the .webm; assert bytes"],
+    ["get_video", "close a recorded session, then get the .webm; assert bytes on disk"],
     ["stop_video", "signal video finalize; assert finalize path"],
   ]),
 
@@ -304,6 +307,33 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["approve_actions", "approve a queued action (if any); assert accepted or empty"],
   ]),
 ];
+
+/** Registered tools that act on a phone, an emulator or a desktop app. */
+export const NATIVE_TOOLS: readonly string[] = [
+  "app_file_pull",
+  "app_file_push",
+  "app_foreground",
+  "app_install",
+  "app_launch",
+  "app_list",
+  "app_reset",
+  "app_terminate",
+  "app_uninstall",
+  "desktop_app_launch",
+  "desktop_app_list",
+  "desktop_app_quit",
+  "desktop_window_focus",
+  "desktop_window_list",
+  "device_boot",
+  "device_list",
+  "device_shutdown",
+];
+
+/** The live tools that have neither a manifest row nor a place in NATIVE_TOOLS. */
+export function uncoveredTools(live: readonly string[]): string[] {
+  const known = new Set([...MANIFEST.map((row) => row.tool), ...NATIVE_TOOLS]);
+  return live.filter((tool) => !known.has(tool)).sort();
+}
 
 /** All capabilities the harness asks the SDK to enable (everything real; the
  *  synthetic "control" bucket is not a real capability). */

@@ -583,26 +583,19 @@ const get_video = exercise(async (ctx) => {
       await ctx.client.callTool("get_video", { session: opened.session, format: "path" }),
       "get_video",
     );
-    if (data.ok === true && numberAt(data, "bytes") !== undefined) {
-      return pass("get_video returned finalized video metadata", {
-        open: opened.openData,
-        stopped,
-        video: data,
-      });
+    // Playwright writes the recording when the session closes, so the bytes are read after that.
+    await ctx.client.callTool("close_session", { session: opened.session });
+    const video = payloadRecord(
+      await ctx.client.callTool("get_video", { session: opened.session, format: "path" }),
+      "get_video",
+    );
+    const path = stringAt(video, "path");
+    const bytes = numberAt(video, "bytes") ?? 0;
+    const evidence = { open: opened.openData, stopped, beforeClose: data, video };
+    if (video.ok === true && bytes > 0 && path !== undefined && (await fileBytes(path)) === bytes) {
+      return pass("get_video returned the recording written when the session closed", evidence);
     }
-    const error = stringAt(data, "error");
-    if (data.ok === false && error?.includes("not yet on disk") === true) {
-      return pass("get_video returned the expected structured pre-finalization state", {
-        open: opened.openData,
-        stopped,
-        video: data,
-      });
-    }
-    return fail("get_video did not return finalized metadata or a structured pre-finalization state", {
-      open: opened.openData,
-      stopped,
-      video: data,
-    });
+    return fail("get_video did not return the finalized recording", evidence);
   } finally {
     await closeQuietly(ctx, opened.session);
   }

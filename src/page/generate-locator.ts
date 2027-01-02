@@ -15,6 +15,7 @@
 // (the parts that built the string) and a `stability` label derived from the
 // same tier system `find()` already uses.
 
+import { locatorRole } from "./aria-role.js";
 import type { RefLocatorInputs } from "./refs.js";
 
 /** A `generate_locator` result, suitable for pasting into a `.spec.ts`. */
@@ -106,7 +107,7 @@ export function generatePlaywrightLocator(inputs: RefLocatorInputs): GeneratedLo
   // (it survives DOM reshuffling as long as the control's accessible name
   // doesn't change).
   if (inputs.name) {
-    const role = inputs.role;
+    const role = locatorRole(inputs.role);
     return {
       playwright: `page.getByRole(${jsStringLiteral(role)}, { name: ${jsStringLiteral(inputs.name)} })`,
       // A name a size cap cut can fit several elements.
@@ -126,10 +127,11 @@ export function generatePlaywrightLocator(inputs: RefLocatorInputs): GeneratedLo
 
   // Tier 5: role only. The agent saw `stability: "low"` from `find()` — same
   // verdict here.
+  const role = locatorRole(inputs.role);
   return {
-    playwright: `page.getByRole(${jsStringLiteral(inputs.role)})`,
+    playwright: `page.getByRole(${jsStringLiteral(role)})`,
     stability: "low",
-    components: [{ kind: "role", value: inputs.role }],
+    components: [{ kind: "role", value: role }],
   };
 }
 

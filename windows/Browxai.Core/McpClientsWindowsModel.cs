@@ -433,7 +433,8 @@ public static class McpClientsWindowsModel
             var eqIdx = FindUnquotedChar(trimmed, '=');
             if (eqIdx <= 0) return new(false, null, null, "invalid-toml");
             var rawKey = trimmed[..eqIdx].Trim();
-            var rawVal = trimmed[(eqIdx + 1)..].Trim();
+            // The value may run over several lines. This leaves i on its last line.
+            var rawVal = ReadTomlValue(lines, ref i, FindUnquotedChar(lines[i], '=') + 1);
             if (string.IsNullOrEmpty(rawKey) || string.IsNullOrEmpty(rawVal)) return new(false, null, null, "invalid-toml");
 
             var keyPath = ParseTomlKeyPath(rawKey);
@@ -497,6 +498,72 @@ public static class McpClientsWindowsModel
             else if (ch == target) return i;
         }
         return -1;
+    }
+
+    /// <summary>
+    /// Read one TOML value from <paramref name="start"/> on line <paramref name="index"/>, following
+    /// open brackets and triple-quoted strings onto later lines, with comments dropped. Returns null
+    /// when a string or bracket never closes.
+    /// </summary>
+    private static string? ReadTomlValue(List<string> lines, ref int index, int start)
+    {
+        var text = new StringBuilder();
+        var depth = 0;
+        var quote = "";
+        var pos = start;
+        while (true)
+        {
+            var line = lines[index];
+            while (pos < line.Length)
+            {
+                var ch = line[pos];
+                if (quote.Length > 0)
+                {
+                    if (quote[0] == '"' && ch == '\\' && pos + 1 < line.Length)
+                    {
+                        text.Append(line, pos, 2);
+                        pos += 2;
+                    }
+                    else if (string.CompareOrdinal(line, pos, quote, 0, quote.Length) == 0)
+                    {
+                        text.Append(quote);
+                        pos += quote.Length;
+                        // Up to two quotes may sit right before the closing three.
+                        for (var extra = 0; quote.Length == 3 && extra < 2 && pos < line.Length && line[pos] == quote[0]; extra++)
+                        {
+                            text.Append(line[pos]);
+                            pos++;
+                        }
+                        quote = "";
+                    }
+                    else
+                    {
+                        text.Append(ch);
+                        pos++;
+                    }
+                    continue;
+                }
+                if (ch == '#') break;
+                if (ch is '"' or '\'')
+                {
+                    var triple = new string(ch, 3);
+                    quote = string.CompareOrdinal(line, pos, triple, 0, 3) == 0 ? triple : ch.ToString();
+                    text.Append(quote);
+                    pos += quote.Length;
+                    continue;
+                }
+                if (ch is '[' or '{') depth++;
+                else if (ch is ']' or '}') depth--;
+                text.Append(ch);
+                pos++;
+            }
+            if (depth < 0 || quote.Length == 1) return null;
+            if (depth == 0 && quote.Length == 0) return text.ToString().Trim();
+            if (index + 1 >= lines.Count) return null;
+            index++;
+            pos = 0;
+            text.Append('\n');
+        }
     }
 
     private static List<string>? ParseTomlKeyPath(string raw)
@@ -606,7 +673,10 @@ public static class McpClientsWindowsModel
     private static List<string>? ParseTomlStringArray(string raw)
     {
         if (raw.Length < 2 || raw[0] != '[' || raw[^1] != ']') return null;
-        using var doc = StrictJson.ParseStrict(raw);
+        // TOML allows one comma after the last item.
+        var items = raw[1..^1].TrimEnd();
+        if (items.EndsWith(',')) items = items[..^1];
+        using var doc = StrictJson.ParseStrict($"[{items}]");
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Array) return null;
         var list = new List<string>();
         foreach (var item in doc.RootElement.EnumerateArray())

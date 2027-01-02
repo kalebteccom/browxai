@@ -16,6 +16,11 @@ export interface McpClientAdapter {
   close(): Promise<void>;
 }
 
+/** The report runner's client, which also reads the live tool list. */
+export interface ListingClient extends McpClientAdapter {
+  listTools(): Promise<string[]>;
+}
+
 export type Client = McpClientAdapter;
 
 /** The 21 real capabilities + a synthetic "control" bucket for the always-on
@@ -107,6 +112,8 @@ export interface FullReport {
     readonly totals: Readonly<Record<Outcome, number>>;
   }>;
   readonly tools: readonly ToolReport[];
+  /** Live tools with no manifest row, so nothing here exercised them. */
+  readonly uncoveredTools: readonly string[];
 }
 
 /** Helper constructors for exercises. */

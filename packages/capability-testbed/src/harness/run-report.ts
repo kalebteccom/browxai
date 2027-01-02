@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../server/http.js";
-import { buildContext, runExercise } from "./driver.js";
-import { HARNESS_CAPABILITIES, MANIFEST } from "./manifest.js";
-import { createMcpClient } from "./mcp-client.js";
-import type { Capability, Client, FullReport, ManifestRow, Outcome, ToolReport } from "./types.js";
+import { buildContext, callFailure, runExercise } from "./driver.js";
+import { HARNESS_CAPABILITIES, MANIFEST, uncoveredTools } from "./manifest.js";
+import { createMcpClient, stripBrowxEnv } from "./mcp-client.js";
+import type { Capability, FullReport, ListingClient, ManifestRow, Outcome, ToolReport } from "./types.js";
 
 const OUTCOMES = ["pass", "fail", "error", "skip", "pending"] as const satisfies readonly Outcome[];
 const DEFAULT_PORT = 5187;
@@ -63,14 +63,6 @@ function readSettings(): Settings {
   };
 }
 
-function stripBrowxEnv(): void {
-  for (const key of Object.keys(process.env)) {
-    if (key.startsWith("BROWX_")) {
-      delete process.env[key];
-    }
-  }
-}
-
 function selectedRows(only: ReadonlySet<string>): readonly ManifestRow[] {
   if (only.size === 0) return MANIFEST;
   return MANIFEST.filter((row) => only.has(row.capability) || only.has(row.tool));
@@ -105,6 +97,7 @@ function aggregate(
   finishedAt: string,
   rows: readonly ManifestRow[],
   tools: readonly ToolReport[],
+  uncovered: readonly string[],
 ): FullReport {
   const totals = emptyTotals();
   for (const report of tools) {
@@ -129,6 +122,7 @@ function aggregate(
     totals,
     byCapability,
     tools,
+    uncoveredTools: uncovered,
   };
 }
 
@@ -168,6 +162,11 @@ function markdownReport(report: FullReport): string {
   const notable = report.tools.filter(
     (tool) => tool.outcome === "fail" || tool.outcome === "error" || tool.outcome === "pending",
   );
+
+  if (report.uncoveredTools.length > 0) {
+    lines.push("", "## Live tools with no manifest row", "");
+    for (const tool of report.uncoveredTools) lines.push(`- ${tool}`);
+  }
 
   lines.push("", "## Failures, errors, and pending", "");
   if (notable.length === 0) {
@@ -225,7 +224,7 @@ async function main(): Promise<void> {
 
   const startedAt = new Date().toISOString();
   const stamp = startedAt.replaceAll(":", "-");
-  let client: Client | undefined;
+  let client: ListingClient | undefined;
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
 
   try {
@@ -234,14 +233,20 @@ async function main(): Promise<void> {
       workspace,
       capabilities: HARNESS_CAPABILITIES,
       headless: settings.headless,
+      engine: settings.engine,
     });
+    const uncovered = uncoveredTools(await client.listTools());
+    for (const tool of uncovered) process.stdout.write(`[no manifest row] ${tool}\n`);
 
     const reports: ToolReport[] = [];
     for (const [index, row] of rows.entries()) {
       const session = sessionName(index, row.tool);
       let opened = false;
       try {
-        await client.open_session({ session, mode: "incognito" });
+        const failure = callFailure(
+          await client.open_session({ session, mode: "incognito" }),
+        );
+        if (failure !== undefined) throw new Error(failure);
         opened = true;
         const ctx = await buildContext(client, session, server.url, workspace);
         const report = await runExercise(row, ctx, settings.timeoutMs);
@@ -266,6 +271,7 @@ async function main(): Promise<void> {
       finishedAt,
       rows,
       reports,
+      uncovered,
     );
     const jsonPath = join(settings.reportDir, `report-${stamp}.json`);
     const mdPath = join(settings.reportDir, `report-${stamp}.md`);

@@ -35,8 +35,11 @@ import type { NativeRefRecipe } from "./native-hierarchy.js";
 import { ACTION_MAX_AGE_MS, type NativeScreen, type NativeScreenView } from "./native-screen.js";
 import {
   matchNativeQuery,
+  matchShownRef,
   parseNativeQuery,
   resolveRecipe,
+  SHARED_REF_HINT,
+  storedRecipe,
   type NativeMatch,
 } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
@@ -50,6 +53,12 @@ function refusal(
   return { kind: "refusal", reason, error, hint, ...(ref ? { ref } : {}) };
 }
 
+const SELECTOR_AMBIGUOUS_HINT =
+  "A native action never picks one of several matches: tapping the wrong element would be " +
+  "reported as a successful tap and would poison the session evidence. Narrow the query: " +
+  'add a `testID` to the element in the app, or use `role=<role>[name="<label>"]`, then ' +
+  "re-run `snapshot` to mint a ref for the element you meant.";
+
 /** The refusal an ambiguous query gets. Named as its own function because the
  *  message is the product here: an agent that acted on the first of three
  *  matches would have no way to learn it did. */
@@ -57,10 +66,7 @@ function ambiguous(what: string, n: number, ref?: string): ElementRefusal {
   return refusal(
     "unaddressable-target",
     `${what} matched ${n} elements on the current screen`,
-    "A native action never picks one of several matches: tapping the wrong element would be " +
-      "reported as a successful tap and would poison the session evidence. Narrow the query — " +
-      'add a `testID` to the element in the app, or use `role=<role>[name="<label>"]` — then ' +
-      "re-run `snapshot` to mint a ref for the element you meant.",
+    ref ? SHARED_REF_HINT : SELECTOR_AMBIGUOUS_HINT,
     ref,
   );
 }
@@ -197,8 +203,9 @@ export class NativeElementSubstrate implements ElementSubstrate {
       "stale-element",
       `${describe(query)} matched no element on the current screen`,
       query.kind === "ref"
-        ? "The ref is registered and the screen no longer holds it — the app navigated, or the " +
-            "element was removed. Re-run `snapshot` to see the current screen."
+        ? "The ref is registered and nothing on the screen fits it any more: the app navigated, " +
+            "the element was removed, or text fields came or went around one without a testID. " +
+            "Re-run `snapshot` to see the current screen."
         : "Nothing on the current screen matches. Run `snapshot` to see what is there, or " +
             "`find` to search by label.",
       query.kind === "ref" ? query.ref : undefined,
@@ -208,6 +215,7 @@ export class NativeElementSubstrate implements ElementSubstrate {
   /** All matches for a query in a given view. */
   private matchesIn(view: NativeScreenView, query: ElementQuery): NativeMatch[] | ElementRefusal {
     if (query.kind === "ref") {
+      if (query.shown) return matchShownRef(view, query.ref);
       const recipe = this.recipeFor(query.ref, view);
       if (!recipe) {
         return refusal(
@@ -231,18 +239,7 @@ export class NativeElementSubstrate implements ElementSubstrate {
     const live = view.recipes.get(ref);
     if (live) return live;
     const stored = this.refs.locatorOf(ref);
-    if (!stored) return undefined;
-    return {
-      role: stored.role,
-      name: stored.name,
-      testId: stored.testId,
-      testIdAttr: stored.testIdAttr,
-      path: stored.nativePath ?? "",
-      frameId: stored.frameId,
-      bounds: null,
-      ...(stored.cut ? { cut: true } : {}),
-      ...(stored.sharedId ? { sharedId: true } : {}),
-    };
+    return stored && storedRecipe(stored);
   }
 }
 

@@ -35,6 +35,7 @@ import {
   isDesktopElementRefusal,
   parseDesktopKeyChord,
   preflightDesktopInput,
+  sendDesktopPointer,
   rectCenter,
   resolveDesktopElement,
   screenToWindowCoords,
@@ -177,7 +178,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const scale = await this.screen.pixelScale(window);
     const point = windowCoordsToScreen(coords, window, scale);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
-    await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button });
+    await sendDesktopPointer(this.handle, inputTarget, { kind: "click", at: point, button });
     this.rememberPointer(point);
     return desktopResult(action, true);
   }
@@ -198,7 +199,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       }
       const center = rectCenter(resolved.raw);
       const inputTarget = await verifyPointerPoint(this.handle, resolved.window, center);
-      await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button });
+      await sendDesktopPointer(this.handle, inputTarget, { kind: "click", at: center, button });
       this.rememberPointer(center);
       return desktopResult(action, true, { element: el });
     }
@@ -206,7 +207,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const inputTarget = await preflightDesktopInput(this.handle, resolved.window, this.env, {
       point: center,
     });
-    await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button });
+    await sendDesktopPointer(this.handle, inputTarget, { kind: "click", at: center, button });
     this.rememberPointer(center);
     return desktopResult(action, true, { element: el });
   }
@@ -242,7 +243,11 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const scale = await this.screen.pixelScale(window);
     const point = windowCoordsToScreen(coords, window, scale);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
-    await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button: "left" });
+    await sendDesktopPointer(this.handle, inputTarget, {
+      kind: "click",
+      at: point,
+      button: "left",
+    });
     this.rememberPointer(point);
     const notes = await typeReplacing(this.deps, inputTarget, point, value);
     return desktopResult(action, true, { warnings: [DESKTOP_ENVELOPE_NOTE, ...notes] });
@@ -264,7 +269,11 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     }
     const center = rectCenter(resolved.raw);
     await verifyPointerPoint(this.handle, resolved.window, center);
-    await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button: "left" });
+    await sendDesktopPointer(this.handle, inputTarget, {
+      kind: "click",
+      at: center,
+      button: "left",
+    });
     this.rememberPointer(center);
     const notes = await typeReplacing(this.deps, inputTarget, center, value);
     return desktopResult(action, true, {
@@ -321,7 +330,11 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       try {
         const { point, window, resolved } = await resolvePointTarget(this.deps, args.target);
         const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
-        await this.handle.driver.pointer(inputTarget, { kind: "move", at: point, button: "left" });
+        await sendDesktopPointer(this.handle, inputTarget, {
+          kind: "move",
+          at: point,
+          button: "left",
+        });
         this.rememberPointer(point);
         return desktopResult(
           action,
@@ -391,6 +404,15 @@ export class DesktopActionSubstrate implements ActionSubstrate {
         }),
       );
     }
+    if (args.values.length > 1) {
+      return Promise.resolve(
+        desktopResult(descriptorFor("select", args.target), false, {
+          error:
+            `select picks one option on a desktop session and got ${args.values.length} values. ` +
+            "Nothing was selected. Call it once per option.",
+        }),
+      );
+    }
     const action: DispatchedAction = { ...descriptorFor("select", args.target), value: first };
     return this.observe(() =>
       runDesktopMenuPick(this.deps, action, args.target, first, true).catch((err: unknown) =>
@@ -419,7 +441,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const { point, window } = await resolvePointTarget(this.deps, target);
     const scale = await this.screen.pixelScale(window);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
-    await this.handle.driver.pointer(inputTarget, {
+    await sendDesktopPointer(this.handle, inputTarget, {
       kind: "doubleClick",
       at: point,
       button: "left",

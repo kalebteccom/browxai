@@ -240,19 +240,26 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::Cell;
+
     use browxai_desktop_protocol::{
         DesktopApp, DesktopCaptureResult, DesktopElementAction, DesktopElementPath,
         DesktopForeground, DesktopHello, DesktopHit, DesktopInputTarget, DesktopKeyChord,
-        DesktopMatch, DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery,
-        DesktopTree, DesktopTreeBudget, DesktopWindow, NativePoint, TextResult,
+        DesktopMatch, DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopPointerKind,
+        DesktopQuery, DesktopTree, DesktopTreeBudget, DesktopWindow, NativePoint, TextResult,
         DESKTOP_FOCUS_MOVED, DESKTOP_PROTOCOL_VERSION, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_REFUSED,
     };
 
     use super::*;
     use crate::HelperResult;
 
-    struct DummyBackend;
+    /// Holds a button from a `Down` to an `Up` or a close.
+    #[derive(Default)]
+    pub(crate) struct DummyBackend {
+        pub(crate) holds_button: Cell<bool>,
+        pub(crate) closes: Cell<usize>,
+    }
 
     impl DesktopBackend for DummyBackend {
         fn hello(&self, client_protocol: u32) -> HelperResult<DesktopHello> {
@@ -298,7 +305,12 @@ mod tests {
         fn set_value(&self, _: &DesktopElementPath, _: &str) -> HelperResult<()> {
             Ok(())
         }
-        fn pointer(&self, _: &DesktopInputTarget, _: &DesktopPointerEvent) -> HelperResult<()> {
+        fn pointer(&self, _: &DesktopInputTarget, event: &DesktopPointerEvent) -> HelperResult<()> {
+            match event.kind {
+                DesktopPointerKind::Down => self.holds_button.set(true),
+                DesktopPointerKind::Up => self.holds_button.set(false),
+                _ => {}
+            }
             Ok(())
         }
         fn keys(&self, _: &DesktopInputTarget, _: &DesktopKeyChord) -> HelperResult<()> {
@@ -336,12 +348,17 @@ mod tests {
         fn human_idle_ms(&self) -> HelperResult<u64> {
             Ok(5000)
         }
+        fn close(&self) -> HelperResult<()> {
+            self.holds_button.set(false);
+            self.closes.set(self.closes.get() + 1);
+            Ok(())
+        }
     }
 
     #[test]
     fn dispatches_hello_and_close() {
         let (out, close) = dispatch_line(
-            &DummyBackend,
+            &DummyBackend::default(),
             r#"{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1}}"#,
         );
         assert!(!close);
@@ -349,7 +366,7 @@ mod tests {
         assert!(matches!(resp, RpcResponse::Ok { id: 1, .. }));
 
         let (out, close) = dispatch_line(
-            &DummyBackend,
+            &DummyBackend::default(),
             r#"{"jsonrpc":"2.0","id":2,"method":"close","params":{}}"#,
         );
         assert!(close);
@@ -367,7 +384,7 @@ mod tests {
     #[test]
     fn encodes_refusal_with_extra_sent_field() {
         let (out, close) = dispatch_line(
-            &DummyBackend,
+            &DummyBackend::default(),
             r#"{"jsonrpc":"2.0","id":9,"method":"text","params":{"target":{"pid":1,"windowId":"2"},"text":"hello"}}"#,
         );
         assert!(!close);
@@ -400,7 +417,7 @@ mod tests {
     #[test]
     fn rejects_unknown_method() {
         let (out, _) = dispatch_line(
-            &DummyBackend,
+            &DummyBackend::default(),
             r#"{"jsonrpc":"2.0","id":3,"method":"nope","params":{}}"#,
         );
         let resp: RpcResponse = serde_json::from_str(&out).unwrap();
@@ -474,7 +491,7 @@ mod tests {
         ];
 
         for line in cases {
-            let (out, close) = dispatch_line(&DummyBackend, &line);
+            let (out, close) = dispatch_line(&DummyBackend::default(), &line);
             assert!(!close);
             let resp: RpcResponse = serde_json::from_str(&out).expect("valid json-rpc response");
             let RpcResponse::Err { error, .. } = resp else {

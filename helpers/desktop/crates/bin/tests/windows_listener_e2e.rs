@@ -4,6 +4,7 @@
 //! 2. `pipe-connect` exits promptly (< 3s) with idle open stdin when server dies (Fix B1)
 //! 3. `pipe-listen` relay thread times out and closes client cleanly when daemon drops accept (Fix B2)
 //! 4. Second `pipe-listen` refuses fail-closed without clobbering a live `pipe-endpoint.json` (Fix B6)
+//! 5. A client that reads after the daemon closed still gets every byte, and holds no relay slot
 
 #![cfg(windows)]
 
@@ -231,6 +232,63 @@ fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_c
         !ep_path.exists(),
         "pipe-endpoint.json must be cleaned up on listener exit"
     );
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn late_readers_get_the_last_bytes_and_hold_no_relay_slot() {
+    // More clients than the listener relays at once (32).
+    const CLIENTS: usize = 40;
+    let sid = current_user_sid().expect("current_user_sid");
+    let nonce = generate_nonce_hex().expect("nonce");
+    let pipe_name = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce).expect("pipe name");
+    let temp_root = std::env::temp_dir().join(format!("browxai-e2e-late-{nonce}"));
+    let ep_path = temp_root
+        .join("Browxai")
+        .join("run")
+        .join("pipe-endpoint.json");
+    let (mut child, child_stdin, mut stdout_reader, listener_pid, listener_start_time) =
+        spawn_listener(&pipe_name, std::process::id(), &ep_path, None);
+
+    let mut clients = Vec::with_capacity(CLIENTS);
+    for idx in 0..CLIENTS {
+        let mut client = connect_named_pipe_verified_with_start_time(
+            &pipe_name,
+            Some(listener_pid),
+            Some(listener_start_time),
+        )
+        .expect("client connect");
+        client.write_all(b"?").expect("client write");
+        let mut line = String::new();
+        stdout_reader.read_line(&mut line).expect("accept event");
+        let Ok(ListenerEvent::Accept { pipe, .. }) = parse_listener_event_json(line.trim()) else {
+            panic!("client {idx} was not relayed: {line:?}");
+        };
+        let mut daemon = connect_named_pipe_verified_with_start_time(
+            &pipe,
+            Some(listener_pid),
+            Some(listener_start_time),
+        )
+        .expect("daemon connect");
+        // The client's byte arriving means the relay runs both ways.
+        daemon.read_exact(&mut [0u8; 1]).expect("daemon read");
+        // Write and close at once. The client has read nothing yet and stays open.
+        daemon
+            .write_all(format!("last-{idx}\n").as_bytes())
+            .expect("daemon write");
+        drop(daemon);
+        clients.push(client);
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    for (idx, mut client) in clients.into_iter().enumerate() {
+        let mut got = String::new();
+        client.read_to_string(&mut got).expect("late read");
+        assert_eq!(got, format!("last-{idx}\n"));
+    }
+
+    drop(child_stdin);
+    assert!(child.wait().expect("wait listener").success());
     let _ = std::fs::remove_dir_all(&temp_root);
 }
 

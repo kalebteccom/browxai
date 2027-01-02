@@ -1,6 +1,6 @@
 //! X11 keysym resolution for `keys` and `text` over XTest.
 
-use browxai_desktop_protocol::DesktopModifier;
+use browxai_desktop_protocol::{DesktopKeyChord, DesktopModifier};
 
 pub const XK_SHIFT_L: u32 = 0xFFE1;
 pub const XK_CONTROL_L: u32 = 0xFFE3;
@@ -53,12 +53,36 @@ pub fn key_name_to_keysym(name: &str) -> Option<u32> {
     if named.is_some() {
         return named;
     }
+    char_to_keysym(single_char(name)?)
+}
+
+/// The character `name` stands for, when it is one character.
+pub fn single_char(name: &str) -> Option<char> {
     let mut chars = name.chars();
     let ch = chars.next()?;
-    if chars.next().is_some() {
-        return None;
+    chars.next().is_none().then_some(ch)
+}
+
+/// Whether the chord holds a modifier that makes a shortcut of its key.
+pub fn is_shortcut(chord: &DesktopKeyChord) -> bool {
+    chord
+        .modifiers
+        .iter()
+        .any(|m| !matches!(m, DesktopModifier::Shift))
+}
+
+/// The keysym of the chord's key. In a shortcut without Shift a letter names its
+/// key whatever its case: `Control+A` is Ctrl and the A key.
+pub fn chord_keysym(chord: &DesktopKeyChord) -> Option<u32> {
+    if is_shortcut(chord) && !chord.modifiers.contains(&DesktopModifier::Shift) {
+        if let Some(ch) = single_char(&chord.key) {
+            let mut lower = ch.to_lowercase();
+            if let (Some(letter), None) = (lower.next(), lower.next()) {
+                return char_to_keysym(letter);
+            }
+        }
     }
-    char_to_keysym(ch)
+    key_name_to_keysym(&chord.key)
 }
 
 /// Convert a single Unicode scalar value to an X11 keysym.
@@ -81,20 +105,29 @@ pub struct ResolvedKey {
     pub needs_shift: bool,
 }
 
-/// Find the keycode (and whether Shift is required) for `keysym` inside a flat
-/// `GetKeyboardMapping` reply.
+/// Find the keycode (and whether Shift is required) for `keysym` in layout `group`
+/// of a flat `GetKeyboardMapping` reply. Columns 0 and 1 are the first group and 2
+/// and 3 the second. The reply has no fixed place for a later one, which finds nothing.
 pub fn lookup_keycode(
     keysyms: &[u32],
     keysyms_per_keycode: u8,
     min_keycode: u8,
     keysym: u32,
+    group: u8,
 ) -> Option<ResolvedKey> {
     let stride = usize::from(keysyms_per_keycode);
     if stride == 0 {
         return None;
     }
-    // Prefer unshifted (column 0) before shifted (column 1).
-    for col in [0usize, 1usize] {
+    // A reply of two columns holds one group, which every group then uses.
+    let first = match group {
+        0 => 0,
+        _ if stride <= 2 => 0,
+        1 => 2,
+        _ => return None,
+    };
+    // Prefer the unshifted column before the shifted one.
+    for col in [first, first + 1] {
         if col >= stride {
             continue;
         }
@@ -103,7 +136,7 @@ pub fn lookup_keycode(
                 let code = u8::try_from(usize::from(min_keycode) + idx).ok()?;
                 return Some(ResolvedKey {
                     keycode: code,
-                    needs_shift: col == 1,
+                    needs_shift: col == first + 1,
                 });
             }
         }
@@ -129,18 +162,62 @@ mod tests {
         // keycode 8: ['a', 'A'], keycode 9: ['b', 'B']
         let table = [b'a' as u32, b'A' as u32, b'b' as u32, b'B' as u32];
         assert_eq!(
-            lookup_keycode(&table, 2, 8, b'a' as u32),
+            lookup_keycode(&table, 2, 8, b'a' as u32, 0),
             Some(ResolvedKey {
                 keycode: 8,
                 needs_shift: false
             })
         );
         assert_eq!(
-            lookup_keycode(&table, 2, 8, b'A' as u32),
+            lookup_keycode(&table, 2, 8, b'A' as u32, 0),
             Some(ResolvedKey {
                 keycode: 8,
                 needs_shift: true
             })
         );
+    }
+
+    #[test]
+    fn looks_up_the_columns_of_the_active_group() {
+        // One key that gives a/A in the first group and q/Q in the second.
+        let letters = *b"aAqQ";
+        let table = letters.map(u32::from);
+        let find = |ch: u8, group| lookup_keycode(&table, 4, 8, u32::from(ch), group);
+        let key = |needs_shift| {
+            Some(ResolvedKey {
+                keycode: 8,
+                needs_shift,
+            })
+        };
+        assert_eq!(find(b'A', 0), key(true));
+        assert_eq!(find(b'q', 0), None);
+        assert_eq!(find(b'q', 1), key(false));
+        assert_eq!(find(b'Q', 1), key(true));
+        assert_eq!(find(b'a', 1), None);
+        assert_eq!(find(b'a', 2), None);
+        // Without columns for it, the second group is the first.
+        assert_eq!(
+            lookup_keycode(&table[..2], 2, 8, u32::from(b'a'), 1),
+            key(false)
+        );
+    }
+
+    #[test]
+    fn a_shortcut_letter_names_its_key_in_either_case() {
+        use DesktopModifier::{Alt, Control, Meta, Shift};
+        let keysym = |key: &str, modifiers: &[DesktopModifier]| {
+            chord_keysym(&DesktopKeyChord {
+                key: key.into(),
+                modifiers: modifiers.to_vec(),
+            })
+        };
+        for modifier in [Alt, Control, Meta] {
+            assert_eq!(keysym("A", &[modifier]), Some(u32::from(b'a')));
+            assert_eq!(keysym("a", &[modifier]), Some(u32::from(b'a')));
+        }
+        assert_eq!(keysym("A", &[]), Some(u32::from(b'A')));
+        assert_eq!(keysym("A", &[Control, Shift]), Some(u32::from(b'A')));
+        assert_eq!(keysym("?", &[Control]), Some(u32::from(b'?')));
+        assert_eq!(keysym("Enter", &[Control]), Some(0xFF0D));
     }
 }

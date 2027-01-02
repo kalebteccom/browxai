@@ -18,11 +18,9 @@
 // also holds a CDP connection to, and stops the worker with
 // `ServiceWorker.stopAllWorkers`.
 //
-// SW intercept is intentionally left to a follow-up — a fixture-served SW
-// would need a longer round-trip (registration + activation + claim before
-// the next fetch goes through the SW). That path is exercised by the
-// server-side bookkeeping unit tests + the CDP wiring is shared with the
-// Web Worker auto-attach we exercise here.
+// `sw_intercept_fetch` runs on a page a live service worker controls
+// (`/sw-fetch-page`, `/sw-fetch.js`): it answers a page request the worker leaves
+// alone, and neither a request the worker answers nor one the worker makes.
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -365,9 +363,7 @@ describe("workers_list / worker_message_send / worker_messages_read keystone", (
   it(
     "sw_intercept_fetch records a pattern and lists it back without a live SW",
     async () => {
-      // Server-side bookkeeping smoke — the CDP wiring is identical to the
-      // Web Worker path we just exercised. A full SW round-trip is deferred
-      // (it would need an explicit registration + activation in the fixture).
+      // Server-side bookkeeping only. The next case has a live worker.
       const session = "ks-workers-sw";
       const opened = await callJson<{ ok: boolean }>("open_session", {
         session,
@@ -399,6 +395,64 @@ describe("workers_list / worker_message_send / worker_messages_read keystone", (
       expect(cleared.ok).toBe(true);
       expect(cleared.removed).toContain("https://api.example/**");
       expect(cleared.active).not.toContain("https://api.example/**");
+
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});
+
+describe("sw_intercept_fetch keystone: a page a live service worker controls", () => {
+  it(
+    "answers the page's own request, and nothing the worker answers or makes",
+    async () => {
+      const session = "ks-workers-sw-intercept";
+      const opened = await callJson<{ ok: boolean }>("open_session", {
+        session,
+        mode: "incognito",
+      });
+      expect(opened.ok).toBe(true);
+      await callJson("navigate", { session, url: `${fixture.url}/sw-fetch-page` });
+      const state = await pollUntil(
+        () =>
+          callJson<{ value: string }>("eval_js", {
+            session,
+            expr: "document.getElementById('sw-state').textContent",
+          }),
+        (r) => r.value === "controlled",
+        15_000,
+      );
+      expect(state.value).toBe("controlled");
+
+      const pageFetch = async (path: string): Promise<unknown> => {
+        const got = await callJson<{ ok: boolean; value: unknown }>("eval_js", {
+          session,
+          expr: `fetch(${JSON.stringify(path)}).then((r) => r.json())`,
+        });
+        expect(got.ok).toBe(true);
+        return got.value;
+      };
+      const network = { source: "network" };
+      const workerAnswer = { fromServiceWorker: true, upstream: network };
+      expect(await pageFetch("/sw-upstream")).toEqual(network);
+      expect(await pageFetch("/sw-answer")).toEqual(workerAnswer);
+
+      for (const path of ["/sw-upstream", "/sw-answer"]) {
+        const armed = await callJson<{ ok: boolean }>("sw_intercept_fetch", {
+          session,
+          pattern: `${fixture.url}${path}`,
+          response: { body: JSON.stringify({ source: "canned" }) },
+        });
+        expect(armed.ok).toBe(true);
+      }
+      expect(await pageFetch("/sw-upstream")).toEqual({ source: "canned" });
+      expect(await pageFetch("/sw-answer")).toEqual(workerAnswer);
+
+      const removed = await callJson<{ ok: boolean; active: string[] }>("sw_unintercept_fetch", {
+        session,
+      });
+      expect(removed).toMatchObject({ ok: true, active: [] });
+      expect(await pageFetch("/sw-upstream")).toEqual(network);
 
       await callJson("close_session", { session });
     },
@@ -608,6 +662,40 @@ describeAttached("workers_list keystone — attached Chromium, a stopped service
       expectNoPlanted((await listService()).workers);
 
       await call("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a page's Worker subclass keeps its methods, and binary messages read as a label",
+    async () => {
+      const session = "ks-workers-subclass";
+      await callJson("open_session", { session, mode: "incognito" });
+      await callJson("navigate", { session, url: `${fixture.url}/workers-page` });
+      const made = await callJson<{ ok: boolean; value: string }>("eval_js", {
+        session,
+        expr: `(() => {
+          class Sub extends Worker { tag() { return "sub"; } }
+          const src = "self.postMessage(new Uint8Array(2000000)); self.postMessage({ b: new ArrayBuffer(8) });";
+          const s = new Sub(URL.createObjectURL(new Blob([src])));
+          return [s instanceof Sub, s instanceof Worker, s.tag()].join();
+        })()`,
+      });
+      expect(made.value).toBe("true,true,sub");
+      const got: string[] = [];
+      await pollUntil(
+        async () => {
+          const r = await callJson<{ messages: Array<{ data: string }> }>("worker_messages_read", {
+            session,
+          });
+          got.push(...r.messages.map((m) => m.data));
+          return got;
+        },
+        (all) => all.some((d) => d.startsWith("{")),
+      );
+      expect(got).toContain("[Uint8Array 2000000 bytes]");
+      expect(got).toContain('{"b":"[ArrayBuffer 8 bytes]"}');
+      await callJson("close_session", { session });
     },
     KEYSTONE_TIMEOUT,
   );

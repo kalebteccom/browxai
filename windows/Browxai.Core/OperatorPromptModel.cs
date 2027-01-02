@@ -1860,7 +1860,7 @@ public static class OperatorPromptModel
             {
                 OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
                     s.Text("prompt.abandon.expired"),
-                OperatorAbandonCause.Cancelled =>
+                OperatorAbandonCause.Cancelled or OperatorAbandonCause.Detected =>
                     s.Text("prompt.abandon.cancelled"),
                 OperatorAbandonCause.Disconnected =>
                     s.Text("prompt.abandon.disconnected"),
@@ -1871,7 +1871,9 @@ public static class OperatorPromptModel
         {
             OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
                 s.Text("prompt.human.abandon.expired"),
-            OperatorAbandonCause.Cancelled =>
+            OperatorAbandonCause.Detected when kind == OperatorPromptKind.Acknowledge =>
+                s.Text("prompt.human.abandon.detected"),
+            OperatorAbandonCause.Cancelled or OperatorAbandonCause.Detected =>
                 s.Text("prompt.human.abandon.cancelled"),
             OperatorAbandonCause.Disconnected =>
                 s.Text("prompt.human.abandon.disconnected"),
@@ -1988,7 +1990,7 @@ public sealed class OperatorPromptFlow
     private readonly bool _asyncDesktopFacts;
     private readonly DesktopPromptCooldown _cooldown;
     private readonly Func<long>? _monotonicNowMs;
-    private readonly AppStrings _strings;
+    private readonly Func<AppStrings> _stringsProvider;
     private readonly Func<OperatorRequest, DesktopAppFacts, bool, PromptContent> _buildContent;
 
     private readonly Queue<OperatorRequest> _waiting = new();
@@ -2022,7 +2024,8 @@ public sealed class OperatorPromptFlow
         DesktopPromptCooldown? cooldown = null,
         AppStrings? strings = null,
         Func<bool>? alwaysAllowOfferEnabledProvider = null,
-        Func<long>? monotonicNowMs = null)
+        Func<long>? monotonicNowMs = null,
+        Func<AppStrings>? stringsProvider = null)
     {
         _platform = platform;
         _windowsSelf = windowsSelf;
@@ -2031,8 +2034,8 @@ public sealed class OperatorPromptFlow
         _asyncDesktopFacts = asyncDesktopFacts;
         _cooldown = cooldown ?? new DesktopPromptCooldown();
         _monotonicNowMs = monotonicNowMs;
-        var effectiveStrings = strings ?? AppStrings.EnglishFallback;
-        _strings = effectiveStrings;
+        var fixedStrings = strings ?? AppStrings.EnglishFallback;
+        _stringsProvider = stringsProvider ?? (() => fixedStrings);
         _buildContent = contentBuilder is not null
             ? (req, facts, inCooldown) =>
             {
@@ -2058,8 +2061,11 @@ public sealed class OperatorPromptFlow
                 _alwaysAllowOfferEnabledProvider(),
                 _highReachAlwaysAllowEnabled,
                 inCooldown,
-                effectiveStrings));
+                _stringsProvider()));
     }
+
+    /// <summary>Catalog for the language in use now, read for every prompt and notice.</summary>
+    private AppStrings Strings => _stringsProvider();
 
     public bool CurrentAlwaysAllowOfferEnabled => _alwaysAllowOfferEnabledProvider();
 
@@ -2148,7 +2154,7 @@ public sealed class OperatorPromptFlow
         List<PromptUIEffect> WithNotice(OperatorPromptKind kind, params PromptUIEffect[] effects)
         {
             var list = new List<PromptUIEffect>(effects);
-            var notice = OperatorPromptModel.AbandonNotice(kind, cause, _strings);
+            var notice = OperatorPromptModel.AbandonNotice(kind, cause, Strings);
             if (notice is not null)
             {
                 list.Add(PromptUIEffect.FromNotice(notice));
@@ -2191,7 +2197,7 @@ public sealed class OperatorPromptFlow
         if (Phase == PromptFlowPhaseKind.Persisting && _activeRequest?.Id == id)
         {
             var kind = _activeRequest.Kind;
-            RecordAbandonedPersist(id, _authAppName ?? _strings.Text("prompt.appNameFallback"));
+            RecordAbandonedPersist(id, _authAppName ?? Strings.Text("prompt.appNameFallback"));
             ResetActive();
             var effects = WithNotice(kind, PromptUIEffect.CancelPersistence(id));
             effects.AddRange(Promote());
@@ -2248,7 +2254,7 @@ public sealed class OperatorPromptFlow
                 _alwaysAllowOfferEnabledProvider(),
                 _highReachAlwaysAllowEnabled,
                 inCooldown,
-                _strings);
+                Strings);
 
             if (outcome.Kind == PromptOutcomeKind.Authenticate)
             {
@@ -2334,7 +2340,7 @@ public sealed class OperatorPromptFlow
         {
             PromptUIEffect.FromAnswer(req.Id, new OperatorUIAnswer(OperatorDecision.Deny)),
         };
-        var notice = OperatorPromptModel.AuthenticationNotice(req, status, _platform, _strings);
+        var notice = OperatorPromptModel.AuthenticationNotice(req, status, _platform, Strings);
         if (notice is not null)
         {
             effects.Add(PromptUIEffect.FromNotice(notice));
@@ -2413,8 +2419,8 @@ public sealed class OperatorPromptFlow
                 ? OperatorRemember.Saved
                 : OperatorRemember.Failed;
             var notice = result == DesktopAlwaysAllowPersistResult.Saved
-                ? OperatorPromptModel.PersistSavedNotice(appName, _strings)
-                : OperatorPromptModel.PersistFailedNotice(appName, _strings);
+                ? OperatorPromptModel.PersistSavedNotice(appName, Strings)
+                : OperatorPromptModel.PersistFailedNotice(appName, Strings);
             var effects = new List<PromptUIEffect>
             {
                 PromptUIEffect.FromAnswer(id, new OperatorUIAnswer(OperatorDecision.Approve, Remember: remember)),
@@ -2428,7 +2434,7 @@ public sealed class OperatorPromptFlow
         {
             if (result == DesktopAlwaysAllowPersistResult.Saved)
             {
-                return [PromptUIEffect.FromNotice(OperatorPromptModel.PersistSavedNotice(lateAppName, _strings))];
+                return [PromptUIEffect.FromNotice(OperatorPromptModel.PersistSavedNotice(lateAppName, Strings))];
             }
         }
 

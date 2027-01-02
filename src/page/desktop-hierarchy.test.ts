@@ -120,6 +120,18 @@ function makeHandle(
   };
 }
 
+describe("desktop select", () => {
+  it("refuses several values before it reads the window", async () => {
+    const handle = makeHandle(node({ role: "AXWindow" }));
+    const refs = new RefRegistry();
+    const screen = new DesktopScreen(handle);
+    const actions = new DesktopActionSubstrate(handle, screen, refs);
+    const result = await actions.select({ target: { selector: "~size" }, values: ["S", "M"] });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("one option");
+  });
+});
+
 describe("desktop element paths", () => {
   it("an element path carries the raw role and label for the helper's check", () => {
     const link = node({ role: "AXLink", label: "Docs" });

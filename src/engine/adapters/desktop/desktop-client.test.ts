@@ -226,6 +226,43 @@ describe("DesktopHelperClient against the fake helper", () => {
     expect(String(((await p) as Error).message)).toMatch(/^desktop-helper-timeout: /);
   });
 
+  const INPUT_AND_CAPTURE = ["pointer", "keys", "text", "scroll", "captureWindow"] as const;
+  it.each([
+    ["linux", true, 90_000, INPUT_AND_CAPTURE],
+    ["linux", false, 0, INPUT_AND_CAPTURE],
+    ["macos", false, 15_000, ["captureWindow"]],
+  ] as const)(
+    "outlasts what the %s helper (portal: %s) waits inside a call",
+    async (platform, usesPortal, wait, methods) => {
+      vi.useFakeTimers();
+      const target = { pid: 100, windowId: "w1" };
+      const at = { x: 1, y: 1 };
+      const calls = {
+        pointer: (c: DesktopHelperClient) =>
+          c.pointer(target, { kind: "move", at, button: "left" }),
+        keys: (c: DesktopHelperClient) => c.keys(target, { key: "a", modifiers: [] }),
+        text: (c: DesktopHelperClient) => c.text(target, "a"),
+        scroll: (c: DesktopHelperClient) => c.scroll(target, at, 0, 1),
+        captureWindow: (c: DesktopHelperClient) => c.captureWindow("w1"),
+      };
+      for (const method of methods) {
+        const desktop = defaultDesktop();
+        desktop.hello.platform = platform;
+        const { helper, transport } = fakeHelper(desktop);
+        helper.never(method);
+        const c = new DesktopHelperClient(transport, { timeoutMs: 100, usesPortal });
+        await c.hello();
+        let error: Error | undefined;
+        const call = calls[method](c).catch((e: Error) => void (error = e));
+        await vi.advanceTimersByTimeAsync(wait + 50);
+        expect(error).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(100);
+        await call;
+        expect(error?.message).toMatch(/^desktop-helper-timeout: /);
+      }
+    },
+  );
+
   it("a crashed helper rejects the pending call and every later one", async () => {
     const { helper, transport } = fakeHelper();
     helper.never("apps");
