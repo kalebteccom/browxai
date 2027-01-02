@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import type { A11yNode } from "./a11y.js";
 import type { CDPSession } from "playwright-core";
-import { searchTreeForText, textSearch } from "./text_search.js";
+import { searchTreeForText, textSearch, type TextSearchOptions } from "./text_search.js";
 import { RefRegistry } from "./refs.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
+import type { TextCut } from "../util/frame-cap.js";
 
 let seq = 0;
 function n(role: string, name?: string, children: A11yNode[] = []): A11yNode {
@@ -115,5 +116,107 @@ describe("textSearch — visibility probes", () => {
     expect(out.matches.map((m) => m.text)).toEqual(["hit 0", "hit 1", "hit 4", "hit 5"]);
     expect(probed).toEqual([0, 1, 2, 3, 4, 5]);
     expect(peak).toBe(4);
+  });
+});
+
+describe("textSearch: plain text", () => {
+  const SECRET = "sk-live-12345";
+  const textCut: TextCut = { mask: (s) => s.split(SECRET).join("<API_KEY>"), slack: SECRET.length };
+
+  const search = (tree: A11yNode, opts: Partial<TextSearchOptions>, cdp?: CDPSession) =>
+    textSearch(
+      { compose: async () => ({ tree }) } as unknown as SnapshotSubstrate,
+      new RefRegistry(),
+      { text: "", testAttributes: [], ...opts },
+      cdp,
+    );
+
+  const splitTree = () =>
+    n("RootWebArea", "Keys", [
+      n("paragraph", undefined, [n("StaticText", "Key sk-live-")]),
+      n("paragraph", undefined, [n("StaticText", "12345")]),
+      n("button", "Copy Key"),
+    ]);
+
+  it("withholds plain text and warns when a registered secret spans text nodes", async () => {
+    for (const text of ["sk-live", "12345", "Key"]) {
+      const out = await search(splitTree(), { text, textCut });
+      expect(out.matches.filter((m) => m.role === "StaticText")).toEqual([]);
+      expect(out.warnings.join()).toContain("plain text matches withheld");
+      expect(JSON.stringify(out.matches)).not.toMatch(/sk-live|12345/);
+    }
+    const kept = await search(splitTree(), { text: "copy key", textCut });
+    expect(kept.matches.map((m) => m.text)).toEqual(["Copy Key"]);
+  });
+
+  it("checks the whole tree when the scope holds one piece", async () => {
+    const tree = splitTree();
+    const out = await search(tree, { text: "sk-live", scope: tree.children[0]!.ref, textCut });
+    expect(out.count).toBe(0);
+    expect(out.warnings.join()).toContain("plain text matches withheld");
+  });
+
+  it("leaves the row text out of the context of other matches", async () => {
+    const button = {
+      ...n("button", "Copy Key"),
+      context: { collection: "list", rowKey: "Key sk-live-", rowText: "Key sk-live- 12345" },
+    };
+    const tree = splitTree();
+    tree.children.push(button);
+    const out = await search(tree, { text: "copy key", textCut });
+    expect(out.matches.at(-1)!.context).toEqual({ collection: "list" });
+  });
+
+  it("returns plain text without a warning when a secret sits in one node, masked", async () => {
+    const tree = n("RootWebArea", "Keys", [
+      n("paragraph", undefined, [n("StaticText", `Key ${SECRET} here`)]),
+    ]);
+    const out = await search(tree, { text: "here", textCut });
+    expect(out.matches.map((m) => m.text)).toEqual(["Key <API_KEY> here"]);
+    expect(out.warnings).toEqual([]);
+  });
+
+  it("masks a secret the page wrote with a zero-width character in it", async () => {
+    const tree = n("RootWebArea", "Keys", [
+      n("paragraph", undefined, [n("StaticText", "Key sk-live-\u200b12345 here")]),
+    ]);
+    const out = await search(tree, { text: "here", textCut });
+    expect(out.matches.map((m) => m.text)).toEqual(["Key <API_KEY> here"]);
+  });
+
+  it("counts a heading once, and text that differs from its ancestor's too", async () => {
+    const tree = n("RootWebArea", "Page", [
+      n("heading", "Saved", [n("generic", undefined, [n("StaticText", "Saved")])]),
+      n("paragraph", undefined, [n("StaticText", "Saved")]),
+      n("button", "Saved items", [n("StaticText", "Saved")]),
+    ]);
+    const out = await search(tree, { text: "saved" });
+    expect(out.matches.map((m) => `${m.role} ${m.text}`)).toEqual([
+      "heading Saved",
+      "StaticText Saved",
+      "button Saved items",
+      "StaticText Saved",
+    ]);
+  });
+
+  it("keeps the text when the ancestor with the same text is not visible", async () => {
+    const tree = {
+      ...n("RootWebArea", "Saved", [
+        n("paragraph", undefined, [{ ...n("StaticText", "Saved"), backendDOMNodeId: 2 }]),
+      ]),
+      backendDOMNodeId: 1,
+    };
+    const cdp = {
+      send: async (method: string, params: { backendNodeId?: number; objectId?: string }) =>
+        method === "DOM.resolveNode"
+          ? { object: { objectId: String(params.backendNodeId) } }
+          : {
+              result: {
+                value: params.objectId === "1" ? null : { x: 0, y: 0, width: 1, height: 1 },
+              },
+            },
+    } as unknown as CDPSession;
+    const out = await search(tree, { text: "Saved", exact: true }, cdp);
+    expect(out.matches.map((m) => m.role)).toEqual(["StaticText"]);
   });
 });

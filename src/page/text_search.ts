@@ -11,6 +11,7 @@ import type { RefRegistry } from "./refs.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 import { visibleRect, type VisibleRect } from "./bbox.js";
 import { findByRef } from "./snapshot.js";
+import { maskRowText, secretSpansRows } from "./snapshot-text.js";
 import { withMaskedContexts } from "./structural.js";
 import type { TextCut } from "../util/frame-cap.js";
 
@@ -65,22 +66,78 @@ export async function textSearch(
     else warnings.push(`scope=${opts.scope} not found; searching the full tree instead.`);
   }
 
+  // The whole tree is checked, also under `scope`: a scope can hold one piece of a value.
+  const mask = opts.textCut?.mask ?? undefined;
+  const withheld = mask !== undefined && secretSpansRows(tree, mask);
+  if (withheld) {
+    warnings.push(
+      "plain text matches withheld: a registered secret spans more than one text node, so a count of 0 does not show that the text is absent.",
+    );
+  }
+
   const max = Math.min(opts.maxMatches ?? 20, 200);
   const includeHidden = opts.includeHidden ?? false;
-  const candidates = searchTreeForText(walkRoot, opts.text, opts.exact ?? false, max * 4);
+  const candidates = searchTreeForText(walkRoot, opts.text, opts.exact ?? false, max * 4, withheld);
 
   const matches: TextSearchMatch[] = [];
+  /** The text of each node returned so far. */
+  const returned = new Map<A11yNode, string>();
+  const repeatsAncestor = ancestorTextCheck(walkRoot, returned);
   // A batch holds as many candidates as matches still wanted. Each adds at most
   // one, so these are the nodes a one-at-a-time loop would probe too.
   // bound: `next` grows by at least 1 per pass, up to `candidates.length`.
   for (let next = 0; next < candidates.length && matches.length < max;) {
     const batch = candidates.slice(next, next + max - matches.length);
     next += batch.length;
-    const probed = await Promise.all(batch.map((n) => classifyMatch(n, includeHidden, cdp)));
-    for (const match of probed) if (match) matches.push(match);
+    const probed = await Promise.all(batch.map((n) => classifyMatch(n, includeHidden, mask, cdp)));
+    probed.forEach((match, i) => {
+      const node = batch[i]!;
+      if (!match || repeatsAncestor(node, match.text)) return;
+      returned.set(node, match.text);
+      matches.push(match);
+    });
   }
 
-  return { count: matches.length, matches: withMaskedContexts(matches, opts.textCut), warnings };
+  const masked = withMaskedContexts(matches, opts.textCut);
+  return {
+    count: matches.length,
+    matches: withheld ? masked.map(withoutRowText) : masked,
+    warnings,
+  };
+}
+
+/** Whether a `StaticText` node repeats the text of an ancestor already in `returned`, as
+ *  the text under a heading or button does. Document order puts the ancestor first, and
+ *  one that was not returned does not hide its text. Ancestors above `root` do not count. */
+function ancestorTextCheck(
+  root: A11yNode,
+  returned: ReadonlyMap<A11yNode, string>,
+): (node: A11yNode, text: string) => boolean {
+  let parents: Map<A11yNode, A11yNode> | undefined;
+  return (node, text) => {
+    if (node.role !== "StaticText") return false;
+    parents ??= parentMap(root);
+    // bound: one step up per pass, at most `MAX_WALK_DEPTH + 1` levels.
+    for (let p = parents.get(node); p; p = parents.get(p)) {
+      if (returned.get(p) === text) return true;
+    }
+    return false;
+  };
+}
+
+function parentMap(root: A11yNode): Map<A11yNode, A11yNode> {
+  const parents = new Map<A11yNode, A11yNode>();
+  for (const { node } of walk(root)) {
+    for (const child of node.children) parents.set(child, node);
+  }
+  return parents;
+}
+
+/** `match` without the row text in its context, which joins the row's text nodes. */
+function withoutRowText(match: TextSearchMatch): TextSearchMatch {
+  if (!match.context) return match;
+  const { collection, column } = match.context;
+  return { ...match, context: column === undefined ? { collection } : { collection, column } };
 }
 
 /** Resolve one candidate node to a match, applying the visible-only filter.
@@ -93,6 +150,7 @@ export async function textSearch(
 async function classifyMatch(
   node: A11yNode,
   includeHidden: boolean,
+  mask: ((text: string) => string) | undefined,
   cdp?: CDPSession,
 ): Promise<TextSearchMatch | null> {
   const bbox =
@@ -105,7 +163,7 @@ async function classifyMatch(
   const match: TextSearchMatch = {
     ref: node.ref,
     role: node.role,
-    text: node.name ?? "",
+    text: maskRowText(node.name ?? "", mask ?? ((text) => text)),
     bbox,
     clipped: !visible,
   };
@@ -119,17 +177,20 @@ async function classifyMatch(
  *
  * @param max  hard cap on the *walked* candidate count (post-filter list is
  *             capped separately at the caller's `maxMatches`).
+ * @param skipStaticText  leave `StaticText` nodes out.
  */
 export function searchTreeForText(
   root: A11yNode,
   text: string,
   exact: boolean,
   max: number = 200,
+  skipStaticText = false,
 ): A11yNode[] {
   const out: A11yNode[] = [];
   const target = text;
   const targetLower = text.toLowerCase();
   for (const { node } of walk(root)) {
+    if (skipStaticText && node.role === "StaticText") continue;
     const name = (node.name ?? "").trim();
     if (!name) continue;
     const hit = exact ? name === target : name.toLowerCase().includes(targetLower);
