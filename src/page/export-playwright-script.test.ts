@@ -96,6 +96,10 @@ describe("export_playwright_script — lowering", () => {
       `page.getByRole("button", { name: "OK" }).first()`,
     );
     expect(locatorExprFromHint("role=textbox")).toBe(`page.getByRole("textbox").first()`);
+    expect(locatorExprFromHint('role=image[name="Logo"]')).toBe(
+      `page.getByRole("img", { name: "Logo" }).first()`,
+    );
+    expect(locatorExprFromHint("role=image")).toBe(`page.getByRole("img").first()`);
     // Fall-through — anything else is wrapped as a raw locator.
     expect(locatorExprFromHint(".some-class")).toBe(`page.locator(".some-class").first()`);
   });
