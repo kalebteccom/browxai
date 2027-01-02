@@ -114,6 +114,8 @@ fn portal(last_input: Arc<Mutex<Instant>>) -> (ZbusPortalTransport, mpsc::Receiv
                     }
                     bus.send_response(&path, 0, results_for(&member));
                 }
+                // Signal subscriptions are bus housekeeping, never input.
+                "AddMatch" | "RemoveMatch" => bus.send(reply.build(&())),
                 _ => {
                     if member.starts_with("Notify") {
                         *last_input.lock().unwrap() = Instant::now();
