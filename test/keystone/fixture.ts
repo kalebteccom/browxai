@@ -868,6 +868,19 @@ const FIND_STATICTEXT_PAGE = `<!doctype html>
   <output id="find-log" data-testid="find-log">unclicked</output>
 </body></html>`;
 
+// Words that sit in a plain paragraph, a heading, and an image known by its alt text.
+const PLAIN_TEXT_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>plain text keystone</title></head>
+<body>
+  <h1>Harbour notes</h1>
+  <p>The ferry leaves at nine.</p>
+  <img alt="Lighthouse at dusk" width="40" height="40"
+       src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+       onclick="document.getElementById('image-log').textContent='image-clicked'">
+  <output id="image-log" data-testid="image-log">unclicked</output>
+</body></html>`;
+
 const OVERFLOW_PAGE = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>overflow keystone</title>
@@ -1422,6 +1435,7 @@ function handleUpgrade(
  *   GET /example-domain-page → example.com's markup, one link in a paragraph
  *   GET /portal-home-page → banner, nav, search form, main list and footer links
  *   GET /find-statictext-page → one real button buried in prose that repeats its words
+ *   GET /plain-text-page  → a heading, a paragraph and an image with alt text
  *   GET /tier-dedup-page  → elements both snapshot tiers see, for the tier join
  *   GET /marks-page       → ten markable elements, six a11y buttons and four DOM-only tiles
  *   WS  /ws               → RFC 6455 echo (text frames only)
@@ -1532,6 +1546,11 @@ export async function startFixture(): Promise<Fixture> {
     if (u.pathname === "/portal-home-page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(PORTAL_HOME_PAGE);
+      return;
+    }
+    if (u.pathname === "/plain-text-page") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(PLAIN_TEXT_PAGE);
       return;
     }
     if (u.pathname === "/tier-dedup-page") {

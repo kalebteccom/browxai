@@ -215,6 +215,48 @@ describe("headless-CI keystone — six non-trivial primitives (incognito, zero-e
   );
 });
 
+describe("headless-CI keystone: paragraph text and image alt text", () => {
+  it(
+    "finds a paragraph's words and an image by its alt text",
+    async () => {
+      const session = "ks-plain-text";
+      await callJson("open_session", { session, mode: "incognito" });
+      await callJson("navigate", { session, url: `${fixture.url}/plain-text-page` });
+
+      type Found = {
+        count: number;
+        matches: Array<{ role: string; text: string; bbox: { width: number } | null }>;
+      };
+      const words = await callJson<Found>("text_search", { session, text: "ferry leaves" });
+      expect(words.matches.map((m) => `${m.role} ${m.text}`)).toEqual([
+        "StaticText The ferry leaves at nine.",
+      ]);
+      expect(words.matches[0]!.bbox?.width).toBeGreaterThan(0);
+
+      // The heading and the text under it are one match.
+      const title = await callJson<Found>("text_search", { session, text: "Harbour notes" });
+      expect(title.matches.map((m) => m.role)).toEqual(["heading"]);
+
+      const alt = await callJson<Found>("text_search", { session, text: "Lighthouse at dusk" });
+      expect(alt.count).toBe(1);
+
+      const found = await callJson<{ candidates: Array<{ selectorHint: string }> }>("find", {
+        session,
+        query: "Lighthouse at dusk",
+      });
+      const hint = 'role=img[name="Lighthouse at dusk"]';
+      expect(found.candidates.map((c) => c.selectorHint)).toContain(hint);
+      const clicked = await callJson<{ ok: boolean }>("click", { session, selector: hint });
+      expect(clicked.ok).toBe(true);
+      const log = await callJson<Found>("text_search", { session, text: "image-clicked" });
+      expect(log.count).toBeGreaterThanOrEqual(1);
+
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});
+
 describe("headless-CI keystone — multi-field form fill (one dispatch, atomic resolution)", () => {
   it(
     "fills one field + clicks submit in a single action window, returning per-field probes",
