@@ -547,7 +547,9 @@ describe("WsInteractiveRegistry navigation persistence and scoping", () => {
 
     await reg.addInterceptor(f.page, { pattern: "a", response: "drop" });
     await reg.removeInterceptor(f.page, {});
-    expect(child.evaluate.mock.calls.map(([, arg]) => arg)).toEqual([
+    // `install` also puts the wrapper itself in the frame; that call has no argument.
+    const calls = child.evaluate.mock.calls.filter(([fn]) => fn !== WS_PAGE_SCRIPT);
+    expect(calls.map(([, arg]) => arg)).toEqual([
       { pattern: "a", mode: "drop", replacement: null },
       { pattern: null },
     ]);
