@@ -534,7 +534,9 @@ describe("applyUserConfig", () => {
       writeFileSync(path, '{ "mcpServers": {} }\n');
       chmodSync(dir, 0o500);
       try {
-        expect(() => apply({ kind: "add", path, before: "", after: "{}\n" })).toThrow(/EACCES/);
+        expect(() =>
+          apply({ kind: "add", path, before: '{ "mcpServers": {} }\n', after: "{}\n" }),
+        ).toThrow(/EACCES/);
         expect(readFileSync(path, "utf8")).toBe('{ "mcpServers": {} }\n');
         expect(readdirSync(dir)).toEqual(["mcp.json"]);
       } finally {
