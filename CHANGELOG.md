@@ -29,6 +29,7 @@ surface" covers.
 ### Fixed
 
 - `text_search` finds plain text, such as the words of a paragraph, on Chromium. Before, it dropped a match whose text had no accessible element of its own as not visible.
+- On Chromium a ref or `find` hint for an image without a testID finds the image. Before, it looked for a role name that Playwright does not know and matched nothing.
 - `browxai serve` converts the input schema of each tool once. Before, every `tools/list` converted all of them again, and the daemon answered no other call meanwhile.
 - Windows app: the tray shows when a desktop helper that the service started is running, with its Stop control. Stop ends all of them, and each one can first release a mouse button it holds. A desktop session opened later starts a helper again. Stopping the service ends its helpers the same way. Not tried on Windows.
 - Windows app: a service start that was cancelled no longer shows as a failure in the setup wizard and Health.

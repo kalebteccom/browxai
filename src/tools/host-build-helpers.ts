@@ -17,6 +17,7 @@ import {
   type EngineSubInterface,
 } from "../engine/index.js";
 import type { ActionContext } from "../page/actionresult.js";
+import { locatorRole } from "../page/aria-role.js";
 import type { ElementSubstrate } from "../page/element-substrate.js";
 import { takeHarNotices } from "../page/har.js";
 import type { RecordingHint } from "../page/recording.js";
@@ -243,9 +244,9 @@ function hintFromRef(e: SessionEntry, ref: string): RecordingHint | undefined {
   }
   if (inputs.name) {
     const name = JSON.stringify(inputs.name);
-    return { selectorHint: `role=${inputs.role}[name=${name}]`, stability: "medium" };
+    return { selectorHint: `role=${locatorRole(inputs.role)}[name=${name}]`, stability: "medium" };
   }
-  return { selectorHint: `role=${inputs.role}`, stability: "low" };
+  return { selectorHint: `role=${locatorRole(inputs.role)}`, stability: "low" };
 }
 
 /** Assemble the per-session `ActionContext` for action/observe/compound tools. */

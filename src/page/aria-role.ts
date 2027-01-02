@@ -63,3 +63,10 @@ export function effectiveAriaRole(el: RoleShape): string {
   if (tag === "input") return INPUT_TYPE_ROLES[el.inputType || "text"] ?? "textbox";
   return TAG_ROLES[tag] ?? el.role;
 }
+
+/** The role Playwright's role engine knows for a role the browser reported. Chromium's
+ *  accessibility tree calls an image `image`, the newer ARIA name. Playwright only
+ *  knows `img`, so a locator for `image` matches nothing. */
+export function locatorRole(role: string): string {
+  return role === "image" ? "img" : role;
+}

@@ -6,6 +6,7 @@
 import type { Frame, Locator, Page } from "playwright-core";
 import type { RefLocatorInputs, RefRegistry } from "./refs.js";
 import { refFrameOf } from "./ref-frames.js";
+import { locatorRole } from "./aria-role.js";
 import { withDeadline } from "../util/deadline.js";
 
 // `ActionTarget` (the ref / selector / coords descriptor) is engine-blind
@@ -204,17 +205,15 @@ function locatorFromInputs(root: LocatorRoot, inputs: RefLocatorInputs): Locator
   if (inputs.source === "dom" && inputs.cssPath) {
     return root.locator(inputs.cssPath).first();
   }
+  const role = locatorRole(inputs.role) as Parameters<Page["getByRole"]>[0];
   // A cap cut this record, so role and name can fit other elements too. No
   // `.first()`: Playwright then refuses an action or a read that matches several.
   if (inputs.cut) {
-    const role = inputs.role as Parameters<Page["getByRole"]>[0];
     return inputs.name ? root.getByRole(role, { name: inputs.name }) : root.getByRole(role);
   }
   // Tier 2: role + name — strong when the a11y pass saw it.
   if (inputs.name) {
-    return root
-      .getByRole(inputs.role as Parameters<Page["getByRole"]>[0], { name: inputs.name })
-      .first();
+    return root.getByRole(role, { name: inputs.name }).first();
   }
   // Fallback: structural path (covers `source: "both"` refs where the a11y
   // pass produced no name, plus the rare migration case of legacy refs that
@@ -223,7 +222,7 @@ function locatorFromInputs(root: LocatorRoot, inputs: RefLocatorInputs): Locator
     return root.locator(inputs.cssPath).first();
   }
   // Last resort: role only. Often ambiguous; the agent saw stability=low.
-  return root.getByRole(inputs.role as Parameters<Page["getByRole"]>[0]).first();
+  return root.getByRole(role).first();
 }
 
 /**
@@ -255,14 +254,15 @@ function parseSelectorHint(root: SelectorRoot, sel: string): Locator {
     /^role=([a-zA-Z][a-zA-Z0-9-]*)\[name=("((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\]$/,
   );
   if (roleWithNameMatch) {
-    const role = roleWithNameMatch[1]!;
+    const role = locatorRole(roleWithNameMatch[1]!);
     const raw = roleWithNameMatch[3] ?? roleWithNameMatch[4] ?? "";
     const name = raw.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\");
     return root.getByRole(role as Parameters<Page["getByRole"]>[0], { name }).first();
   }
   const roleOnlyMatch = s.match(/^role=([a-zA-Z][a-zA-Z0-9-]*)$/);
   if (roleOnlyMatch) {
-    return root.getByRole(roleOnlyMatch[1] as Parameters<Page["getByRole"]>[0]).first();
+    const role = locatorRole(roleOnlyMatch[1]!);
+    return root.getByRole(role as Parameters<Page["getByRole"]>[0]).first();
   }
   return root.locator(s).first();
 }

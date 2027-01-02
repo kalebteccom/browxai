@@ -3,7 +3,7 @@
 
 import type { A11yNode } from "./a11y.js";
 import { isPresentational } from "./a11y-types.js";
-import { effectiveAriaRole } from "./aria-role.js";
+import { effectiveAriaRole, locatorRole } from "./aria-role.js";
 import type { VisibleRect } from "./bbox.js";
 import type {
   ElementQuery,
@@ -345,7 +345,7 @@ export function buildSelectorHint(
   }
   if (node.name) {
     return {
-      hint: `role=${node.role}[name=${JSON.stringify(node.name)}]`,
+      hint: `role=${locatorRole(node.role)}[name=${JSON.stringify(node.name)}]`,
       tier: 2,
       stability: "medium",
     };
@@ -355,7 +355,7 @@ export function buildSelectorHint(
   }
   // Tier 5 fallback: role only. The agent should treat "low" as "ask a human
   // or refuse to transcribe."
-  return { hint: `role=${node.role}`, tier: 5, stability: "low" };
+  return { hint: `role=${locatorRole(node.role)}`, tier: 5, stability: "low" };
 }
 
 /** Heuristic: is this HTML `id` value likely to survive across page reloads?
