@@ -86,10 +86,9 @@ export async function textSearch(
 /** Resolve one candidate node to a match, applying the visible-only filter.
  *  A node only reaches here if it's in the NON-IGNORED a11y tree (display:none /
  *  aria-hidden subtrees are pruned upstream). WITH a backendDOMNodeId a null bbox
- *  means off-screen → hidden. WITHOUT one — the AX tree omits it for many inline /
- *  StaticText nodes, which is exactly what a text query matches — we cannot prove
- *  off-screen, so we treat the rendered node as visible rather than silently
- *  dropping every plain-text match in the default mode. The `clipped` flag still
+ *  means off-screen → hidden. WITHOUT one (the AX tree can omit it for inline
+ *  nodes) we cannot prove off-screen, so we treat the rendered node as visible
+ *  rather than silently dropping the match in the default mode. The `clipped` flag still
  *  records that the rect was indeterminate. */
 async function classifyMatch(
   node: A11yNode,
