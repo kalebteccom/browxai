@@ -180,7 +180,8 @@ mod tests {
     #[test]
     fn looks_up_the_columns_of_the_active_group() {
         // One key that gives a/A in the first group and q/Q in the second.
-        let table = [b'a', b'A', b'q', b'Q'].map(u32::from);
+        let letters = *b"aAqQ";
+        let table = letters.map(u32::from);
         let find = |ch: u8, group| lookup_keycode(&table, 4, 8, u32::from(ch), group);
         let key = |needs_shift| {
             Some(ResolvedKey {
