@@ -74,11 +74,28 @@ func disconnectHeldMouseButtons(ownedBy connection: Int) {
     heldMouse.disconnected(connection)
 }
 
-/// An `up` for `button` was refused, so it may still be down.
-private func recordRefusedUp(_ button: String) {
+/// An `up` for `button` was refused. A button this connection pressed is lifted
+/// where the pointer is now, so it does not stay down. Without the Accessibility
+/// grant the event would go nowhere, and the button stays in the ledger.
+private func liftAfterRefusedUp(_ button: String, connection: Int) {
     heldMouseLock.lock()
     defer { heldMouseLock.unlock() }
-    heldMouse.upRefused(button)
+    heldMouse.upRefused(button, connection: connection) { item in
+        guard AXIsProcessTrusted() else { return false }
+        return liftInPlace(item, source: CGEventSource(stateID: .privateState))
+    }
+}
+
+/// Post the `up` for a button the helper holds, where the pointer is now.
+private func liftInPlace(_ item: HeldMouseButton, source: CGEventSource?) -> Bool {
+    let point = CGEvent(source: nil)?.location ?? CGPoint(x: item.x, y: item.y)
+    let (_, upType, cgButton) = mouseButtonTypes(item.button)
+    do {
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        return true
+    } catch {
+        return false
+    }
 }
 
 /// Post a pointer move, as a drag while a button is held. The Stop is checked
@@ -103,11 +120,7 @@ private func releaseHeldMouseButtons() {
     if held.isEmpty { return }
     let source = CGEventSource(stateID: .privateState)
     for item in held {
-        let point = CGEvent(source: nil)?.location ?? CGPoint(x: item.x, y: item.y)
-        let (_, upType, cgButton) = mouseButtonTypes(item.button)
-        do {
-            try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
-        } catch {
+        if !liftInPlace(item, source: source) {
             FileHandle.standardError.write(Data(
                 "browxai-desktop-helper: could not release the \(item.button) mouse button on Stop\n".utf8))
         }
@@ -614,7 +627,7 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent, connection
     if event.kind == "up", isOperatorStopped(), heldButtonReleasedOnStop(event.button) { return }
     var released = false
     defer {
-        if event.kind == "up", !released { recordRefusedUp(event.button) }
+        if event.kind == "up", !released { liftAfterRefusedUp(event.button, connection: connection) }
     }
     try requireNotStopped()
     try requireTrusted()

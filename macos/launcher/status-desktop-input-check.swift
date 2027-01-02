@@ -80,10 +80,22 @@ extension StatusModelCheck {
         ledger.released("right")
         check(ledger.dragging { _ in true }?.button == "left", "mouse drag: an earlier held button drags again")
 
-        ledger.upRefused("left")
+        ledger.upRefused("left", connection: 1) { _ in false }
         check(ledger.dragging { _ in true }?.button == "left", "mouse drag: a refused up still drags while down")
         check(ledger.dragging { _ in false } == nil, "mouse drag: a refused up stops dragging once released")
         check(ledger.takeForStop().map { $0.button } == ["left"], "mouse drag: a Stop still lifts it")
+
+        var refused = HeldMouseLedger()
+        refused.pressed("left", x: 1, y: 2, connection: 1)
+        refused.pressed("right", x: 3, y: 4, connection: 1)
+        refused.upRefused("left", connection: 2) { _ in true }
+        check(refused.held.count == 2, "held mouse: another connection's refused up lifts nothing")
+        refused.upRefused("left", connection: 1) { _ in true }
+        check(refused.held.map { $0.button } == ["right"], "held mouse: a refused up lifts that button")
+        refused.upRefused("left", connection: 1) { _ in
+            check(false, "held mouse: a button that is not held is not lifted")
+            return true
+        }
 
         var ended = HeldMouseLedger()
         ended.pressed("left", x: 1, y: 2, connection: 1)
