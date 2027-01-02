@@ -8,7 +8,7 @@ surface" covers.
 
 ## Unreleased
 
-## [0.38.0] - 2027-01-01
+## [0.38.0] - 2027-01-02
 
 **Upgrading from 0.37.0.** On macOS, update the app along with the package, because the desktop helper changed. Remove `target` from `find` steps in flow files. Approve `byob_action` for `caches_get` in an attached session. On macOS and Linux, the server starts only on a `config.json` that its own user or root owns. A server running as root also accepts one owned by the workspace folder's owner.
 
