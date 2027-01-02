@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows|macos-app> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -26,8 +26,9 @@
 //   desktop-rust      Rust helper workspace files under helpers/desktop/ compiled
 //                     by helper-check-windows (isDesktopRustFile). TS-only desktop
 //                     changes leave it false.
-// macOS app sources (isMacosAppSource) set no bucket, so a PR touching only
-// them skips every `needs` check.
+//   macos-app         macOS app sources (isMacosAppSource). Only the unit suite
+//                     asks for it: tests under test/architecture/ read the Swift
+//                     files. Nothing in CI compiles them.
 //   android-helper    helpers/android build (isAndroidHelperFile).
 //   website-layout    docs site build and layout audit (isWebsiteLayoutFile).
 //   github-workflows  GitHub Actions and Dependabot static analysis (zizmor).
@@ -46,6 +47,7 @@ export const VALID_BUCKETS = Object.freeze([
   "android-helper",
   "website-layout",
   "github-workflows",
+  "macos-app",
 ]);
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -140,11 +142,11 @@ export function isNonCodeFile(rawFile) {
 }
 
 /**
- * macOS app sources that no unit test, keystone, or script test reads: the
- * Swift files of the launcher and desktop helper, and the plist templates.
- * Only scripts/macos/build-app.sh compiles them, and it stays infra. They set
- * neither the `code` nor the `desktop` bucket. Other macos/ files (wrappers,
- * node-version.txt, anything new) keep setting both.
+ * macOS app sources: the Swift files of the launcher and desktop helper, and the
+ * plist templates. Only scripts/macos/build-app.sh compiles them, and it stays
+ * infra. Unit tests read some of them as text, so they set `macos-app`, which
+ * runs the unit suite. They set neither the `code` nor the `desktop` bucket.
+ * Other macos/ files (wrappers, node-version.txt, anything new) keep setting both.
  */
 export function isMacosAppSource(rawFile) {
   const p = normalizePath(rawFile);
@@ -252,6 +254,7 @@ function makeFailOpen(reason, files = []) {
     androidHelper: true,
     websiteLayout: true,
     githubWorkflows: true,
+    macosApp: true,
     docsOnly: false,
     siteOnly: false,
     buckets: [...VALID_BUCKETS],
@@ -282,6 +285,7 @@ export function classifyFiles(rawFiles) {
   let androidHelper = false;
   let websiteLayout = false;
   let githubWorkflows = false;
+  let macosApp = false;
 
   for (const file of files) {
     if (!isNonCodeFile(file) && !isMacosAppSource(file) && !isDesktopCargoLock(file)) {
@@ -293,6 +297,7 @@ export function classifyFiles(rawFiles) {
     if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
     if (isGithubWorkflowFile(file)) githubWorkflows = true;
+    if (isMacosAppSource(file)) macosApp = true;
   }
 
   const docsOnly = files.every(isNonCodeFile);
@@ -305,6 +310,7 @@ export function classifyFiles(rawFiles) {
   if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
   if (githubWorkflows) buckets.push("github-workflows");
+  if (macosApp) buckets.push("macos-app");
 
   return {
     failOpen: false,
@@ -316,6 +322,7 @@ export function classifyFiles(rawFiles) {
     androidHelper,
     websiteLayout,
     githubWorkflows,
+    macosApp,
     docsOnly,
     siteOnly,
     buckets,
@@ -442,6 +449,7 @@ export function needsAnyBucket(result, requested) {
     if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
     if (bucket === "github-workflows" && result.githubWorkflows) return true;
+    if (bucket === "macos-app" && result.macosApp) return true;
   }
   return false;
 }
