@@ -1366,7 +1366,7 @@ public sealed partial class WizardWindow : Window
             var result = await _bridge.StartOrRestartDaemonAsync();
             var failureKey = DaemonStartFeedbackModel.FailureKey(result);
             _startingService = false;
-            if (failureKey is null)
+            if (result == DaemonStartResult.Started)
             {
                 StopServicePolling();
             }

@@ -380,6 +380,57 @@ public sealed class DaemonSupervisorLifecycleTests
     }
 
     [Fact]
+    public async Task HelperStartedDuringAStopIsStoppedToo()
+    {
+        List<string> log = [];
+        var late = new FakeJobProcess(12, DesktopHelperJobRole.DesktopHelper, "pipe-c", log);
+        var scanner = new FakeHelperScanner();
+        scanner.Members =
+        [
+            new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", log)
+            {
+                Terminated = () => scanner.Members = [late],
+            },
+        ];
+        await WithRunningDaemonAsync(scanner, (supervisor, _) =>
+        {
+            Assert.True(supervisor.StopDesktopHelper().Stopped);
+            Assert.Equal("end 10, end 12", string.Join(", ", log));
+            Assert.Equal(DesktopHelperStatus.Off, supervisor.HelperState.Status);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task StoppingTheDaemonEndsItsHelpersFirst()
+    {
+        List<string> log = [];
+        bool? daemonHadExited = null;
+        var scanner = new FakeHelperScanner();
+        await WithRunningDaemonAsync(scanner, async (supervisor, launcher) =>
+        {
+            var helper = new FakeJobProcess(10, DesktopHelperJobRole.DesktopHelper, "pipe-a", log);
+            scanner.Members =
+            [
+                helper,
+                new FakeJobProcess(20, DesktopHelperJobRole.PipeRelay, "pipe-a", log)
+                {
+                    Terminated = () =>
+                    {
+                        daemonHadExited = launcher.Launched[^1].HasExited;
+                        helper.HasExited = true;
+                    },
+                },
+            ];
+
+            await supervisor.StopDaemonAsync();
+            Assert.Equal("end 20", string.Join(", ", log));
+            Assert.False(daemonHadExited);
+            Assert.True(launcher.Launched[^1].HasExited);
+        });
+    }
+
+    [Fact]
     public async Task HelperThatDoesNotEndStaysRunningAfterStop()
     {
         var scanner = new FakeHelperScanner

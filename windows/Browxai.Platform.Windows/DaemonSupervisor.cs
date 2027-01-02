@@ -120,6 +120,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public const string DesktopHelperNotAttachedCode = "desktop-helper-not-attached";
     public const string DesktopHelperStopFailedCode = "desktop-helper-stop-failed";
 
+    private const int MaxHelperStopRounds = 3;
     private static readonly TimeSpan HelperPollInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan HelperReleaseWait = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan HelperTerminateWait = TimeSpan.FromMilliseconds(500);
@@ -412,7 +413,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             }
 
             proc.Exited += OnDaemonProcessExited;
-            proc.Exited += _ => StopHelperWatch(proc);
+            proc.Exited += _ => EndHelperWatch(proc);
             StartHelperWatch(proc);
 
             // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction, sealKeyStrength & sealKeyAclPosture (S9).
@@ -495,7 +496,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     private async Task StopDaemonCoreAsync()
     {
-        StopHelperWatch();
+        // Before the daemon and its job end, so a helper can still release what it holds.
+        await Task.Run(() => EndHelperWatch()).ConfigureAwait(false);
         if (_daemonProcess is { } proc)
         {
             proc.Exited -= OnDaemonProcessExited;
@@ -566,25 +568,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     {
         lock (_helperGate)
         {
-            // Look again now, so a helper started since the last poll is stopped too.
-            var relays = ScanHelpersLocked();
             var attached = _desktopHelperProcess;
-            var found = attached is not null || _trackedHelpers.Count > 0;
-            foreach (var relay in relays)
-            {
-                if (_trackedHelpers.Exists(h => string.Equals(h.PipeName, relay.PipeName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    relay.Terminate();
-                }
-                relay.Dispose();
-            }
-
-            WaitForTrackedHelpersToExitLocked(HelperReleaseWait);
-            foreach (var helper in _trackedHelpers)
-            {
-                helper.Terminate();
-            }
-            WaitForTrackedHelpersToExitLocked(HelperTerminateWait);
+            var found = EndTrackedHelpersLocked() || attached is not null;
 
             if (attached is not null)
             {
@@ -630,8 +615,11 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Stops the watch. With a daemon given, only when the watch belongs to it.</summary>
-    private void StopHelperWatch(ISupervisedProcess? daemon = null)
+    /// <summary>
+    /// Ends the helpers of the daemon and then its watch. With a daemon given, only when the watch belongs
+    /// to it. Can block for over a second, so call it off the UI thread.
+    /// </summary>
+    private void EndHelperWatch(ISupervisedProcess? daemon = null)
     {
         lock (_helperGate)
         {
@@ -639,9 +627,56 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             {
                 return;
             }
+            try
+            {
+                EndTrackedHelpersLocked();
+            }
+            catch
+            {
+                // The job object ends whatever is left.
+            }
             StopHelperWatchLocked();
             RefreshHelperStateLocked();
         }
+    }
+
+    /// <summary>
+    /// Ends every helper the daemon started, relay first. Looks before each round, so a helper started
+    /// since the last poll or during a round is ended too. Returns whether there was one.
+    /// </summary>
+    private bool EndTrackedHelpersLocked()
+    {
+        var found = false;
+        for (var round = 0; round < MaxHelperStopRounds; round++)
+        {
+            var relays = ScanHelpersLocked();
+            foreach (var relay in relays)
+            {
+                if (_trackedHelpers.Exists(h => string.Equals(h.PipeName, relay.PipeName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    relay.Terminate();
+                }
+                relay.Dispose();
+            }
+            if (_trackedHelpers.Count == 0)
+            {
+                break;
+            }
+
+            found = true;
+            WaitForTrackedHelpersToExitLocked(HelperReleaseWait);
+            foreach (var helper in _trackedHelpers)
+            {
+                helper.Terminate();
+            }
+            WaitForTrackedHelpersToExitLocked(HelperTerminateWait);
+            if (_trackedHelpers.Count > 0)
+            {
+                // A helper that does not end would only hold up another round.
+                break;
+            }
+        }
+        return found;
     }
 
     private void StopHelperWatchLocked()
