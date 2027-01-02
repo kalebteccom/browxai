@@ -155,6 +155,12 @@ fn pointer_steps_pass_the_pause_and_no_button_stays_down() {
     assert_eq!(refused.code, DESKTOP_POINT_NOT_IN_TARGET);
     assert!(wait_until(short, || !button_down()));
 
+    // The end of the connection lets it go too.
+    send(DesktopPointerKind::Down, 50).expect("press before the close");
+    assert!(wait_until(short, button_down));
+    backend.close().expect("close");
+    assert!(wait_until(short, || !button_down()));
+
     // So does a Stop while the button is down. Stop stays set, so it goes last.
     send(DesktopPointerKind::Down, 50).expect("third press");
     assert!(wait_until(short, button_down));

@@ -101,8 +101,8 @@ impl LinuxBackend {
         }
     }
 
-    /// Release what the helper still holds once Stop is set. On Wayland closing the
-    /// portal session does it.
+    /// Release what the helper still holds, for a Stop or the end of the connection.
+    /// On Wayland closing the portal session does it.
     fn release_held_buttons(&self) {
         let held = self.own_input.take_held();
         if held.is_empty() || self.is_wayland() {
@@ -560,6 +560,12 @@ impl DesktopBackend for LinuxBackend {
                 self.with_x11(|x| x.human_idle_ms())
             }
         })
+    }
+
+    fn close(&self) -> HelperResult<()> {
+        self.wayland.close_if_free();
+        self.release_held_buttons();
+        Ok(())
     }
 }
 

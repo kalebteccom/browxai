@@ -33,7 +33,7 @@ mod live_seal_tests {
     fn require_live_tpm_or_skip(test_name: &str) -> bool {
         let state = match probe_tpm_provider() {
             TpmProbeResult::Available(_) => return true,
-            TpmProbeResult::Absent => "absent",
+            TpmProbeResult::Absent(_) => "absent",
             TpmProbeResult::TransientError => "transient-error",
         };
         let required = std::env::var("BROWX_REQUIRE_LIVE_TPM").as_deref() == Ok("1")
@@ -711,7 +711,7 @@ mod live_seal_tests {
                     Some("seal-provider-unavailable")
                 );
             }
-            TpmProbeResult::Absent => {
+            TpmProbeResult::Absent(_) => {
                 assert_eq!(
                     cng_ksp_wrap_key(&key_base, &[0x11u8; 32]),
                     Err(SealStoreError::ProviderUnavailable)

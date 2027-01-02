@@ -59,11 +59,11 @@ pub fn is_operator_stopped() -> bool {
     OPERATOR_STOPPED.load(Ordering::SeqCst)
 }
 
-/// Set the operator Stop, and let go of a mouse button the helper holds.
+/// Set the operator Stop, and let go of the mouse buttons the helper holds.
 pub fn trigger_operator_stop() {
     OPERATOR_STOPPED.store(true, Ordering::SeqCst);
     #[cfg(windows)]
-    crate::win32_input::release_held_button();
+    crate::win32_input::release_held_buttons();
 }
 
 pub fn check_not_stopped(stopped: bool) -> HelperResult<()> {
@@ -88,13 +88,13 @@ pub struct OwnInput {
     own_tick: Option<u32>,
     /// The person's last tick, as read before the helper's last send.
     person_tick: u32,
-    held: Option<DesktopMouseButton>,
+    held: Vec<DesktopMouseButton>,
 }
 
 static OWN_INPUT: Mutex<OwnInput> = Mutex::new(OwnInput {
     own_tick: None,
     person_tick: 0,
-    held: None,
+    held: Vec::new(),
 });
 
 /// The record of this process's input.
@@ -124,27 +124,27 @@ impl OwnInput {
     /// Record a pointer event that went out whole.
     pub fn record_pointer(&mut self, kind: DesktopPointerKind, button: DesktopMouseButton) {
         match kind {
-            DesktopPointerKind::Down => self.held = Some(button),
+            DesktopPointerKind::Down => {
+                if !self.held.contains(&button) {
+                    self.held.push(button);
+                }
+            }
             DesktopPointerKind::Move => {}
             DesktopPointerKind::Up
             | DesktopPointerKind::Click
-            | DesktopPointerKind::DoubleClick => {
-                if self.held == Some(button) {
-                    self.held = None;
-                }
-            }
+            | DesktopPointerKind::DoubleClick => self.held.retain(|held| *held != button),
         }
     }
 
-    /// The mouse button the helper pressed and has not let go of.
-    pub fn held(&self) -> Option<DesktopMouseButton> {
-        self.held
+    /// The mouse buttons the helper pressed and has not let go of.
+    pub fn held(&self) -> Vec<DesktopMouseButton> {
+        self.held.clone()
     }
 
-    /// True for the release of the button the helper holds. It goes out while the
+    /// True for the release of a button the helper holds. It goes out while the
     /// person is active, because a button left down would drag under their pointer.
     pub fn releases_held(&self, kind: DesktopPointerKind, button: DesktopMouseButton) -> bool {
-        kind == DesktopPointerKind::Up && self.held == Some(button)
+        kind == DesktopPointerKind::Up && self.held.contains(&button)
     }
 }
 
@@ -716,6 +716,21 @@ mod tests {
         }
         own.record_pointer(Up, Left);
         assert!(!own.releases_held(Up, Left));
+    }
+
+    #[test]
+    fn a_second_button_does_not_hide_the_first() {
+        use DesktopMouseButton::{Left, Right};
+        use DesktopPointerKind::{Click, Down, Up};
+        let mut own = OwnInput::default();
+        for button in [Left, Right, Left] {
+            own.record_pointer(Down, button);
+        }
+        assert_eq!(own.held(), [Left, Right]);
+        own.record_pointer(Up, Left);
+        assert_eq!(own.held(), [Right]);
+        own.record_pointer(Click, Right);
+        assert!(own.held().is_empty());
     }
 
     #[test]

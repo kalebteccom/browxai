@@ -302,6 +302,12 @@ impl DesktopBackend for WindowsBackend {
             Err(windows_host_required())
         }
     }
+
+    fn close(&self) -> HelperResult<()> {
+        #[cfg(windows)]
+        win32_input::release_held_buttons();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

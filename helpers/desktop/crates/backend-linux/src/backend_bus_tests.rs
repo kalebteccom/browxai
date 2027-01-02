@@ -226,3 +226,17 @@ fn stop_lifts_the_held_button() {
     assert_eq!(err.code, DESKTOP_STOPPED_BY_OPERATOR);
     assert!(desktop.sent().is_empty());
 }
+
+#[test]
+fn the_end_of_the_connection_lifts_the_held_button_once() {
+    let desktop = Desktop::new();
+    desktop
+        .pointer(DesktopPointerKind::Down, WINDOW_ID)
+        .unwrap();
+    desktop.sent();
+    desktop.backend.close().unwrap();
+    assert_eq!(desktop.sent(), ["up", "Close"]);
+
+    desktop.backend.close().unwrap();
+    assert!(desktop.sent().is_empty());
+}

@@ -456,15 +456,19 @@ fn button_flags(button: DesktopMouseButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_F
     }
 }
 
-/// Let go of the button the helper holds where the pointer is, without moving it.
-/// Does nothing when the helper holds none.
-pub(crate) fn release_held_button() {
+/// Let go of `button`, which the helper holds, where the pointer is, without moving it.
+fn release_button(button: DesktopMouseButton) {
+    let (_, up_flag) = button_flags(button);
+    if dispatch_inputs(&[mouse_input(0, 0, 0, up_flag)]) == 1 {
+        own_input().record_pointer(DesktopPointerKind::Up, button);
+    }
+}
+
+/// Let go of every button the helper holds. Does nothing when it holds none.
+pub(crate) fn release_held_buttons() {
     let held = own_input().held();
-    if let Some(button) = held {
-        let (_, up_flag) = button_flags(button);
-        if dispatch_inputs(&[mouse_input(0, 0, 0, up_flag)]) == 1 {
-            own_input().record_pointer(DesktopPointerKind::Up, button);
-        }
+    for button in held {
+        release_button(button);
     }
 }
 
@@ -476,7 +480,7 @@ pub fn perform_pointer(
     let_go_if_refused(
         input_fences(target, Some(event.at), !releases_held),
         releases_held,
-        release_held_button,
+        || release_button(event.button),
     )?;
     let (ax, ay) = virtual_screen_abs(event.at);
     let abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -519,7 +523,7 @@ pub fn perform_pointer(
     own_input().record_pointer(event.kind, event.button);
     // A Stop set while the press went out found no held button to let go of.
     if is_operator_stopped() {
-        release_held_button();
+        release_held_buttons();
     }
     Ok(())
 }

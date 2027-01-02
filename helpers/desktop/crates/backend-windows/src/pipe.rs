@@ -633,7 +633,7 @@ pub fn verify_peer_identity(
 #[cfg(windows)]
 pub mod server {
     use std::ffi::c_void;
-    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::io::{self, BufReader, Read, Write};
     use std::ptr;
 
     use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -676,8 +676,7 @@ pub mod server {
         CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED,
     };
 
-    use browxai_desktop_core::{dispatch_line, DesktopBackend};
-    use browxai_desktop_protocol::MAX_REQUEST_BYTES;
+    use browxai_desktop_core::{serve_connection, DesktopBackend};
 
     use crate::sha256::encode_lower_hex;
 
@@ -1614,38 +1613,6 @@ pub mod server {
         }
     }
 
-    fn read_bounded_line<R: BufRead>(
-        reader: &mut R,
-        out: &mut Vec<u8>,
-        limit: usize,
-    ) -> Result<usize, String> {
-        let mut total = 0usize;
-        loop {
-            let available = reader
-                .fill_buf()
-                .map_err(|e| format!("failed to read pipe request: {e}"))?;
-            if available.is_empty() {
-                return Ok(total);
-            }
-            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-                let take = pos + 1;
-                if take > limit - total {
-                    return Err(format!("request frame exceeded {limit} bytes"));
-                }
-                out.extend_from_slice(&available[..take]);
-                reader.consume(take);
-                return Ok(total + take);
-            }
-            let len = available.len();
-            if len > limit - total {
-                return Err(format!("request frame exceeded {limit} bytes"));
-            }
-            out.extend_from_slice(available);
-            reader.consume(len);
-            total += len;
-        }
-    }
-
     /// Create an owner-only DACL named pipe (`O:<sid>D:P(A;;GA;;;<sid>)`), accept
     /// one local same-session client, verify its SID/IL/non-restricted/non-AppContainer
     /// token, and serve JSON-RPC requests until disconnect or `close`.
@@ -1705,37 +1672,10 @@ pub mod server {
             return Err(err);
         }
 
-        const MAX_RETAINED_BUF_CAP: usize = 64 * 1024;
         let mut reader = BufReader::new(PipeStream(pipe));
-        let mut writer = PipeStream(pipe);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            if buf.capacity() > MAX_RETAINED_BUF_CAP {
-                buf.shrink_to(MAX_RETAINED_BUF_CAP);
-            }
-            let n = read_bounded_line(&mut reader, &mut buf, MAX_REQUEST_BYTES)?;
-            if n == 0 {
-                break;
-            }
-            let line = std::str::from_utf8(&buf)
-                .map_err(|_| "peer sent non-UTF-8 frame".to_string())?
-                .trim();
-            if line.is_empty() {
-                continue;
-            }
-            let (response, should_close) = dispatch_line(backend, line);
-            writer
-                .write_all(response.as_bytes())
-                .and_then(|()| writer.flush())
-                .map_err(|e| format!("failed to write pipe response: {e}"))?;
-            if should_close {
-                break;
-            }
-        }
-
+        let served = serve_connection(backend, &mut reader, &mut PipeStream(pipe));
         let _ = unsafe { DisconnectNamedPipe(pipe) };
-        Ok(())
+        served
     }
 }
 
