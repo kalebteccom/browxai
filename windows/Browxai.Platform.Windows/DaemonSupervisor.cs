@@ -561,7 +561,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     /// <summary>
     /// RFC 0016 G13 one-click operator Stop kill-switch for every desktop helper the daemon started
     /// (<c>desktop-stopped-by-operator</c>). Each helper's relay ends first, so the helper can release held
-    /// mouse buttons and exit; helpers that stay are terminated. Can block for over a second, so call it
+    /// mouse buttons and exit; helpers that stay are terminated. Can block for up to about 3 seconds, so call it
     /// off the UI thread.
     /// </summary>
     public HelperStopOutcome StopDesktopHelper()
@@ -617,7 +617,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Ends the helpers of the daemon and then its watch. With a daemon given, only when the watch belongs
-    /// to it. Can block for over a second, so call it off the UI thread.
+    /// to it. Can block for up to about 3 seconds, so call it off the UI thread.
     /// </summary>
     private void EndHelperWatch(ISupervisedProcess? daemon = null)
     {

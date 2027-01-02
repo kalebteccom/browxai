@@ -99,8 +99,9 @@ Browxai`). Footer `Browxai vX.Y.Z` never truncates with ellipsis and shows
      - Run the [`windows-desktop-keystone.md`](windows-desktop-keystone.md) flow
        and click **Stop** on the desktop helper row in the tray flyout.
    - **Expected:** Cancel or failed auth writes nothing (`daemon-settings.json`
-     SHA-256 unchanged) and denies the prompt. Clicking Stop immediately stops
-     the helper and subsequent opens refuse with `desktop-stopped-by-operator`.
+     SHA-256 unchanged) and denies the prompt. Clicking Stop stops the
+     helper and an open desktop session reports that its helper connection closed.
+     A session opened later starts a helper again.
    - **Source:** [`docs/rfcs/0028-windows-native-app.md`](../../rfcs/0028-windows-native-app.md)
      (sections 4.1, 4.2, W-T3, W-T4).
 
