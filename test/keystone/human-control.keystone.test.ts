@@ -232,7 +232,8 @@ async function clearPageStyle(r: Rig): Promise<void> {
 // Each case has its own browser context, page and bridge, and most of its time is
 // the control's own delays, so the cases run side by side. Five stay on
 // their own: one sets the process locale, one spies on the shared log, and three
-// must land an input inside the control's 600 ms arming delay.
+// must land an input inside the control's 600 ms arming delay across several
+// calls. The overlapped cases that need an unrested pointer do it in one click.
 describeChromium("in-page await_human control (real Chromium)", () => {
   it.concurrent(
     "each kind renders and answers through a real click",

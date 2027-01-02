@@ -49,10 +49,14 @@ const SELF_SUBMIT_MS = 2_500;
 // starts on the page as it was, also while other sessions launch beside it.
 const CHANGE_MS = 3_000;
 
+// For a sign-in that must still be on the page when the ask starts, in the cases
+// that launch beside others. Too late an ask would pass without testing anything.
+const SLOW_SUBMIT_MS = 5_000;
+
 const page = (title: string, body: string): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
-const selfSubmitting = (action: string): string =>
+const selfSubmitting = (action: string, ms = SELF_SUBMIT_MS): string =>
   page(
     "Sign in",
     `<form id="f" method="post" action="${action}">
@@ -62,7 +66,7 @@ const selfSubmitting = (action: string): string =>
      <script>setTimeout(() => {
        document.getElementById("pw").value = ${JSON.stringify(PASSWORD)};
        document.getElementById("f").submit();
-     }, ${SELF_SUBMIT_MS});</script>`,
+     }, ${ms});</script>`,
   );
 
 const later = (ms: number, js: string, body = ""): string =>
@@ -70,11 +74,12 @@ const later = (ms: number, js: string, body = ""): string =>
 
 const ROUTES: Record<string, (res: ServerResponse) => void> = {
   "GET /auto-login": (r) => html(r, selfSubmitting("/auto-login")),
+  "GET /slow-login": (r) => html(r, selfSubmitting("/auto-login", SLOW_SUBMIT_MS)),
   "POST /auto-login": (r) => redirect(r, "/hop1"),
   "GET /hop1": (r) => redirect(r, `/hop2?code=${SECRET_QUERY}`),
   "GET /hop2": (r) => redirect(r, "/home"),
   "GET /home": (r) => html(r, page("Home", "<h1>Welcome back</h1>")),
-  "GET /mfa-login": (r) => html(r, selfSubmitting("/mfa-login")),
+  "GET /mfa-login": (r) => html(r, selfSubmitting("/mfa-login", SLOW_SUBMIT_MS)),
   "POST /mfa-login": (r) => redirect(r, "/mfa"),
   "GET /mfa": (r) =>
     html(
@@ -305,7 +310,11 @@ describeChromium("await_human until: the MCP handlers", () => {
     "an MFA step stays pending until the timeout",
     async () => {
       const session = await on("/mfa-login");
-      const r = await call("await_human", { session, prompt: "Sign in", timeoutMs: 11_000 });
+      const r = await call("await_human", {
+        session,
+        prompt: "Sign in",
+        timeoutMs: SLOW_SUBMIT_MS + 8_000,
+      });
       expect(r).toMatchObject({ value: null, timedOut: true });
       expect(r.completedBy).toBeUndefined();
       expect(r.detected).toBeUndefined();
@@ -386,11 +395,11 @@ describeChromium("await_human until: the MCP handlers", () => {
   it.concurrent(
     "until none is never ended by detection",
     async () => {
-      const none = await on("/auto-login");
+      const none = await on("/slow-login");
       const off = await call("await_human", {
         session: none,
         prompt: "Sign in",
-        timeoutMs: SELF_SUBMIT_MS + 8_000,
+        timeoutMs: SLOW_SUBMIT_MS + 8_000,
         until: "none",
       });
       expect(off).toMatchObject({ timedOut: true });
